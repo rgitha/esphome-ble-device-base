@@ -281,6 +281,31 @@ void ConnLab::build_cases_() {
   for (uint16_t a : {6, 9, 55, 60, 72, 80})
     for (const auto &b : changes3)
       this->cases_.push_back({3, {6, 6}, a, b, std::min<uint8_t>(fans, SECTION3_LINKS)});
+  // 4: possible proxy fixes. Each new link opens at a fixed value from 6-9
+  // that doesn't clash with an open link; then links opened as the proxy
+  // does (6 or 7-9) and stepped down to 11 or 13.
+  this->cases_.push_back({4, {6, 9}, 0, {0, 0}, fans});
+  for (uint16_t a : {11, 13})
+    for (const Range &b : {Range{6, 6}, Range{7, 9}})
+      this->cases_.push_back({4, b, a, {0, 0}, fans});
+}
+
+uint16_t ConnLab::spread_interval_(const Range &range) {
+  for (uint16_t candidate = range.min; candidate <= range.max; candidate++) {
+    bool clash = false;
+    for (auto *slot : this->slots_) {
+      if (slot->state() != ClientState::ESTABLISHED)
+        continue;
+      const uint16_t held = slot->read_interval();
+      if (held != 0 && (held % candidate == 0 || candidate % held == 0)) {
+        clash = true;
+        break;
+      }
+    }
+    if (!clash)
+      return candidate;
+  }
+  return 0;
 }
 
 bool ConnLab::parse_device(const ESPBTDevice &device) {
@@ -296,7 +321,8 @@ bool ConnLab::parse_device(const ESPBTDevice &device) {
 }
 
 void ConnLab::describe_case_(const Case &c, char *out, size_t len) const {
-  int n = snprintf(out, len, "S%u open %u-%u", c.section, c.open.min, c.open.max);
+  int n = this->spreads_(c) ? snprintf(out, len, "S4 open unclashing %u-%u", c.open.min, c.open.max)
+                            : snprintf(out, len, "S%u open %u-%u", c.section, c.open.min, c.open.max);
   if (c.hold != 0 && n > 0 && (size_t) n < len)
     n += snprintf(out + n, len - n, " hold %u", c.hold);
   if (c.section == 3 && n > 0 && (size_t) n < len)
@@ -398,6 +424,17 @@ void ConnLab::loop() {
         this->finish_building_(c.max_links == this->slots_.size() ? "all fans linked" : "test limit");
         return;
       }
+      this->open_ = c.open;
+      if (this->spreads_(c)) {
+        const uint16_t x = this->spread_interval_(c.open);
+        if (x == 0) {
+          char reason[36];
+          snprintf(reason, sizeof(reason), "no unclashing value in %u-%u", c.open.min, c.open.max);
+          this->finish_building_(reason);
+          return;
+        }
+        this->open_ = {x, x};
+      }
       bool waiting;
       LabSlot *slot = this->next_free_slot_(waiting);
       if (slot == nullptr) {
@@ -409,9 +446,9 @@ void ConnLab::loop() {
       this->row_.free++;
       this->current_ = slot;
       this->attempts_ = 1;
-      ESP_LOGI(TAG, "fan%u: opening at %u-%u with %u link(s) open", slot->index() + 1, c.open.min, c.open.max,
-               this->row_.links);
-      slot->request_connect(c.open.min, c.open.max, this->address_types_[slot->index()]);
+      ESP_LOGI(TAG, "fan%u: opening at %u-%u with %u link(s) open", slot->index() + 1, this->open_.min,
+               this->open_.max, this->row_.links);
+      slot->request_connect(this->open_.min, this->open_.max, this->address_types_[slot->index()]);
       this->go_(Step::OPENING);
       break;
     }
@@ -467,9 +504,8 @@ void ConnLab::loop() {
     case Step::RETRY: {
       if (this->in_step_() < RETRY_GAP_MS)
         return;
-      const Case &c = this->cases_[this->case_index_];
       LabSlot *slot = this->current_;
-      slot->request_connect(c.open.min, c.open.max, this->address_types_[slot->index()]);
+      slot->request_connect(this->open_.min, this->open_.max, this->address_types_[slot->index()]);
       this->go_(Step::OPENING);
       break;
     }
