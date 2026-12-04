@@ -453,6 +453,7 @@ void ConnLab::parse_selection_() {
 
 void ConnLab::start_run_() {
   this->run_requested_ = false;
+  this->run_selection_ = this->selection_;
   this->parse_selection_();
   this->rows_.clear();
   this->run_pos_ = 0;
@@ -478,7 +479,15 @@ void ConnLab::start_run_() {
   this->go_(Step::CASE_BEGIN);
 }
 
-std::string ConnLab::progress() const {
+optional<std::string> ConnLab::progress() {
+  std::string text = this->progress_text_();
+  if (text == this->last_progress_)
+    return {};
+  this->last_progress_ = text;
+  return text;
+}
+
+std::string ConnLab::progress_text_() const {
   char buf[64];
   switch (this->step_) {
     case Step::WAIT_START:
@@ -806,7 +815,7 @@ bool ConnLab::print_summary_line_(size_t line) {
   if (line == 0) {
     ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured. Tests: %s.",
              CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size(),
-             this->selection_.c_str());
+             this->run_selection_.c_str());
     return true;
   }
   if (line == 1) {

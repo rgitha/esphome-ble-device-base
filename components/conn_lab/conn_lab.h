@@ -10,6 +10,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/core/defines.h"
+#include "esphome/core/optional.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 
 #include <string>
@@ -129,8 +130,9 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   void set_selection(const std::string &text) { this->selection_ = text; }
   /// Start the selected rows now, ending a run in progress.
   void run() { this->run_requested_ = true; }
-  /// One line on where the run is, for a text sensor.
-  std::string progress() const;
+  /// One line on where the run is, for a text sensor: empty while it's the
+  /// same as last time, so the sensor publishes (and logs) only changes.
+  optional<std::string> progress();
 
  protected:
   enum class Step : uint8_t {
@@ -156,6 +158,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   bool ready_();
   void parse_selection_();
   void start_run_();
+  std::string progress_text_() const;
   void begin_case_();
   LabSlot *next_free_slot_(bool &waiting);
   void finish_building_(const char *reason);
@@ -187,6 +190,8 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   uint32_t step_at_{0};
   size_t case_index_{0};  // the current case, in cases_
   std::string selection_{"all"};
+  std::string run_selection_;  // the selection the last run started with
+  std::string last_progress_;
   bool run_requested_{false};
   std::vector<uint8_t> run_list_;  // cases to run, in order
   size_t run_pos_{0};              // position of the current case in run_list_
