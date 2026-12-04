@@ -113,14 +113,15 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   void set_start_delay(uint32_t ms) { this->start_delay_ = ms; }
 
  protected:
-  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, RETRY, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, DONE };
+  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, RETRY, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, PRINTING, DONE };
 
   void build_cases_();
   void begin_case_();
   LabSlot *next_free_slot_(bool &waiting);
   void finish_building_(const char *reason);
   void record_row_();
-  void print_summary_();
+  /// Print one line of the summary; false once all are printed.
+  bool print_summary_line_(size_t line);
   void go_(Step step) {
     this->step_ = step;
     this->step_at_ = millis();
@@ -140,6 +141,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   uint32_t step_at_{0};
   size_t case_index_{0};
   uint32_t run_started_{0};
+  size_t print_line_{0};
   LabSlot *current_{nullptr};
   uint8_t attempts_{0};  // open attempts for the current fan
   Row row_;

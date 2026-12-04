@@ -45,6 +45,8 @@ static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
 // A fan we closed a link to this recently is known to be free.
 static constexpr uint32_t RECENTLY_CLOSED_MS = 30000;
 static constexpr uint32_t REPRINT_MS = 120000;
+// One summary line this often, so the log connection keeps up.
+static constexpr uint32_t PRINT_GAP_MS = 50;
 static constexpr uint8_t SECTION3_LINKS = 3;
 // A refused open is tried this many times in all, this far apart.
 static constexpr uint8_t OPEN_ATTEMPTS = 4;
@@ -568,27 +570,44 @@ void ConnLab::loop() {
       if (this->case_index_ < this->cases_.size()) {
         this->go_(Step::CASE_BEGIN);
       } else {
-        this->print_summary_();
-        this->go_(Step::DONE);
+        this->print_line_ = 0;
+        this->go_(Step::PRINTING);
       }
       break;
     }
 
+    case Step::PRINTING:
+      if (this->in_step_() < PRINT_GAP_MS)
+        return;
+      if (this->print_summary_line_(this->print_line_++)) {
+        this->go_(Step::PRINTING);
+      } else {
+        this->go_(Step::DONE);
+      }
+      break;
+
     case Step::DONE:
       if (this->in_step_() >= REPRINT_MS) {
-        this->print_summary_();
-        this->go_(Step::DONE);
+        this->print_line_ = 0;
+        this->go_(Step::PRINTING);
       }
       break;
   }
 }
 
-void ConnLab::print_summary_() {
-  ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured.",
-           CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size());
-  ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-35s | %-7s | %-11s | %-20s | %-4s | %s", "#", "test",
-           "free", "links", "stopped by", "retries", "upd ok/no", "change", "lost", "intervals");
-  for (size_t i = 0; i < this->rows_.size(); i++) {
+bool ConnLab::print_summary_line_(size_t line) {
+  if (line == 0) {
+    ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured.",
+             CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size());
+    return true;
+  }
+  if (line == 1) {
+    ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-35s | %-7s | %-11s | %-20s | %-4s | %s", "#", "test",
+             "free", "links", "stopped by", "retries", "upd ok/no", "change", "lost", "intervals");
+    return true;
+  }
+  const size_t i = line - 2;
+  if (i < this->rows_.size()) {
     const Row &r = this->rows_[i];
     char desc[48];
     this->describe_case_(this->cases_[i], desc, sizeof(desc));
@@ -597,8 +616,10 @@ void ConnLab::print_summary_() {
     ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-35s | %-7u | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
              desc, r.free, r.links, r.stopped, r.retries, updates, r.change[0] ? r.change : "-", r.lost,
              r.intervals);
+    return true;
   }
   ESP_LOGI(TAG, "CONN_LAB| end. Reboot to run again.");
+  return false;
 }
 
 }  // namespace esphome::conn_lab
