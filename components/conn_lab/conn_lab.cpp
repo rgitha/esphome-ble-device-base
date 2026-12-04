@@ -32,15 +32,18 @@ static constexpr uint16_t UPDATE_TIMEOUT = 800;
 // that doesn't answer takes far longer.
 static constexpr uint32_t REFUSED_WITHIN_MS = 1000;
 static constexpr uint32_t OPEN_GIVE_UP_MS = 40000;
-static constexpr uint32_t UPDATE_WAIT_MS = 5000;
-static constexpr uint32_t SETTLE_MS = 500;
-static constexpr uint32_t HOLD_MS = 2000;
+// A change applies within about 1 s even at 100 ms.
+static constexpr uint32_t UPDATE_WAIT_MS = 2000;
+static constexpr uint32_t SETTLE_MS = 200;
+static constexpr uint32_t HOLD_MS = 1000;
 static constexpr uint32_t CLOSE_WAIT_MS = 15000;
 // A fan counts as free if it advertised this recently (and since we last
 // closed a link to it).
 static constexpr uint32_t FRESH_MS = 10000;
 // After closing a link, wait this long for the fan to advertise again.
 static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
+// A fan we closed a link to this recently is known to be free.
+static constexpr uint32_t RECENTLY_CLOSED_MS = 30000;
 static constexpr uint32_t REPRINT_MS = 120000;
 static constexpr uint8_t SECTION3_LINKS = 3;
 // A refused open is tried this many times in all, this far apart.
@@ -328,8 +331,9 @@ LabSlot *ConnLab::next_free_slot_(bool &waiting) {
     if (this->tried_[i] || slot->state() != ClientState::IDLE)
       continue;
     const uint32_t seen = this->last_seen_[i];
-    const bool fresh = seen != 0 && now - seen < FRESH_MS &&
-                       (slot->closed_at == 0 || (int32_t) (seen - slot->closed_at) > 0);
+    const bool recently_closed = slot->closed_at != 0 && now - slot->closed_at < RECENTLY_CLOSED_MS;
+    const bool fresh = recently_closed || (seen != 0 && now - seen < FRESH_MS &&
+                                           (slot->closed_at == 0 || (int32_t) (seen - slot->closed_at) > 0));
     if (fresh) {
       this->tried_[i] = true;
       return slot;
