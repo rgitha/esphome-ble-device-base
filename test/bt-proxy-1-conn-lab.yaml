@@ -17,7 +17,7 @@ esphome:
 external_components:
   - source: github://rgitha/esphome-ble-device-base@conn-lab
     components: [conn_lab]
-    refresh: 0s
+    refresh: always
 
 api:
   encryption:
