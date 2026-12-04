@@ -16,7 +16,7 @@ CODEOWNERS = ["@rgitha"]
 
 CONF_FANS = "fans"
 CONF_START_DELAY = "start_delay"
-MAX_FANS = 5
+MAX_FANS = 9
 
 conn_lab_ns = cg.esphome_ns.namespace("conn_lab")
 ConnLab = conn_lab_ns.class_(

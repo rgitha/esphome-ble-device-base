@@ -10,8 +10,10 @@
 #include <esp_system.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <esp_idf_version.h>
 
@@ -51,6 +53,11 @@ static constexpr uint8_t SECTION3_LINKS = 3;
 // A refused open is tried this many times in all, this far apart.
 static constexpr uint8_t OPEN_ATTEMPTS = 4;
 static constexpr uint32_t RETRY_GAP_MS = 1000;
+// Section 4 spread: before picking a value, wait until the open links'
+// intervals have stayed the same this long (a peripheral may change its own),
+// but no longer than the cap.
+static constexpr uint32_t SPREAD_STABLE_MS = 3000;
+static constexpr uint32_t SPREAD_WAIT_CAP_MS = 15000;
 
 static const char *outcome_str(Outcome outcome) {
   switch (outcome) {
@@ -336,7 +343,7 @@ void ConnLab::begin_case_() {
   for (auto *slot : this->slots_)
     slot->lost = false;
   this->current_ = nullptr;
-  const unsigned done = this->case_index_, total = this->cases_.size();
+  const unsigned done = this->run_pos_, total = this->run_list_.size();
   const uint32_t elapsed_min = (millis() - this->run_started_) / 60000;
   if (done == 0) {
     ESP_LOGI(TAG, "CONN_LAB progress 0/%u (0%%)", total);
@@ -347,8 +354,123 @@ void ConnLab::begin_case_() {
   }
   char desc[48];
   this->describe_case_(c, desc, sizeof(desc));
-  ESP_LOGI(TAG, "=== case %u/%u: %s ===", (unsigned) this->case_index_ + 1, (unsigned) this->cases_.size(), desc);
+  ESP_LOGI(TAG, "=== case %u (%u/%u): %s ===", (unsigned) this->case_index_ + 1, done + 1, total, desc);
   this->go_(Step::PICK);
+}
+
+bool ConnLab::ready_() const {
+  if (!this->apps_registered_)
+    return false;
+  for (auto *slot : this->slots_) {
+    if (!slot->registered())
+      return false;
+  }
+  return true;
+}
+
+// Reads a decimal number at p and moves p past it.
+static bool read_number(const char *&p, unsigned &out) {
+  if (*p < '0' || *p > '9')
+    return false;
+  char *end;
+  out = strtoul(p, &end, 10);
+  p = end;
+  return true;
+}
+
+void ConnLab::parse_selection_() {
+  const unsigned total = this->cases_.size();
+  std::vector<bool> chosen(total, false);
+  std::string text;
+  for (char ch : this->selection_) {
+    if (ch != ' ' && ch != '\t')
+      text += (char) tolower((unsigned char) ch);
+  }
+  if (text.empty() || text == "all") {
+    chosen.assign(total, true);
+  } else {
+    size_t start = 0;
+    while (start <= text.size()) {
+      size_t end = text.find(',', start);
+      if (end == std::string::npos)
+        end = text.size();
+      const std::string token = text.substr(start, end - start);
+      start = end + 1;
+      if (token.empty())
+        continue;
+      const char *p = token.c_str();
+      unsigned first, last;
+      bool ok = read_number(p, first);
+      last = first;
+      if (ok && *p == '-') {
+        p++;
+        ok = read_number(p, last);
+      }
+      if (!ok || *p != '\0' || first < 1 || last < first || last > total) {
+        ESP_LOGW(TAG, "Tests: skipping '%s' (rows are 1-%u)", token.c_str(), total);
+        continue;
+      }
+      for (unsigned k = first; k <= last; k++)
+        chosen[k - 1] = true;
+    }
+  }
+  this->run_list_.clear();
+  for (unsigned i = 0; i < total; i++) {
+    if (chosen[i])
+      this->run_list_.push_back(i);
+  }
+}
+
+void ConnLab::start_run_() {
+  this->run_requested_ = false;
+  this->parse_selection_();
+  this->rows_.clear();
+  this->run_pos_ = 0;
+  this->run_started_ = millis();
+  ESP_LOGI(TAG, "Starting %u of %u cases (tests: %s) with %u fans", (unsigned) this->run_list_.size(),
+           (unsigned) this->cases_.size(), this->selection_.c_str(), (unsigned) this->slots_.size());
+  for (size_t i = 0; i < this->slots_.size(); i++) {
+    const uint32_t seen = this->last_seen_[i];
+    if (seen == 0) {
+      ESP_LOGI(TAG, "fan%u %s: not heard", (unsigned) i + 1, this->slots_[i]->address_str());
+    } else {
+      ESP_LOGI(TAG, "fan%u %s: heard %" PRIu32 " ms ago", (unsigned) i + 1, this->slots_[i]->address_str(),
+               millis() - seen);
+    }
+  }
+  if (this->run_list_.empty()) {
+    ESP_LOGW(TAG, "No tests to run");
+    this->print_line_ = 0;
+    this->go_(Step::PRINTING);
+    return;
+  }
+  this->case_index_ = this->run_list_[0];
+  this->go_(Step::CASE_BEGIN);
+}
+
+std::string ConnLab::progress() const {
+  char buf[64];
+  switch (this->step_) {
+    case Step::WAIT_START:
+      return "waiting to start";
+    case Step::RESTARTING:
+      return "starting";
+    case Step::PRINTING:
+    case Step::DONE:
+      snprintf(buf, sizeof(buf), "done, %u rows", (unsigned) this->rows_.size());
+      return buf;
+    default:
+      break;
+  }
+  const unsigned done = this->run_pos_, total = this->run_list_.size();
+  if (done == 0) {
+    snprintf(buf, sizeof(buf), "case %u (1/%u)", (unsigned) this->case_index_ + 1, total);
+  } else {
+    const uint32_t left_min = (uint32_t) ((uint64_t) (millis() - this->run_started_) * (total - done) / done / 60000);
+    snprintf(buf, sizeof(buf), "case %u (%u/%u), about %" PRIu32 " min left", (unsigned) this->case_index_ + 1,
+             done + 1, total, left_min);
+  }
+  return buf;
 }
 
 LabSlot *ConnLab::next_free_slot_(bool &waiting) {
@@ -379,9 +501,20 @@ void ConnLab::finish_building_(const char *reason) {
   this->go_(this->cases_[this->case_index_].section == 3 ? Step::CHANGE : Step::HOLD);
 }
 
-void ConnLab::record_row_() { this->rows_.push_back(this->row_); }
+void ConnLab::record_row_() {
+  this->row_.number = this->case_index_;
+  this->rows_.push_back(this->row_);
+}
 
 void ConnLab::loop() {
+  if (this->run_requested_ && this->step_ != Step::RESTARTING && this->ready_()) {
+    this->run_requested_ = false;
+    ESP_LOGI(TAG, "Run requested: closing links, then starting");
+    for (auto *slot : this->slots_)
+      slot->disconnect();
+    this->go_(Step::RESTARTING);
+  }
+
   switch (this->step_) {
     case Step::WAIT_START: {
       if (!this->apps_registered_) {
@@ -391,26 +524,23 @@ void ConnLab::loop() {
           slot->register_app();
         this->apps_registered_ = true;
       }
-      if (millis() < this->start_delay_)
+      if (millis() < this->start_delay_ || !this->ready_())
         return;
+      this->start_run_();
+      break;
+    }
+
+    case Step::RESTARTING: {
+      bool idle = true;
       for (auto *slot : this->slots_) {
-        if (!slot->registered())
-          return;
+        if (slot->state() != ClientState::IDLE)
+          idle = false;
       }
-      ESP_LOGI(TAG, "Starting %u cases with %u fans", (unsigned) this->cases_.size(),
-               (unsigned) this->slots_.size());
-      for (size_t i = 0; i < this->slots_.size(); i++) {
-        const uint32_t seen = this->last_seen_[i];
-        if (seen == 0) {
-          ESP_LOGI(TAG, "fan%u %s: not heard", (unsigned) i + 1, this->slots_[i]->address_str());
-        } else {
-          ESP_LOGI(TAG, "fan%u %s: heard %" PRIu32 " ms ago", (unsigned) i + 1, this->slots_[i]->address_str(),
-                   millis() - seen);
-        }
-      }
-      this->case_index_ = 0;
-      this->run_started_ = millis();
-      this->go_(Step::CASE_BEGIN);
+      if (!idle && this->in_step_() < CLOSE_WAIT_MS)
+        return;
+      if (!idle)
+        ESP_LOGW(TAG, "Not every link closed in time");
+      this->start_run_();
       break;
     }
 
@@ -426,6 +556,17 @@ void ConnLab::loop() {
       }
       this->open_ = c.open;
       if (this->spreads_(c)) {
+        uint32_t sig = 0;
+        for (auto *s : this->slots_)
+          sig = sig * 31 + (s->state() == ClientState::ESTABLISHED ? s->read_interval() : 0);
+        const uint32_t now = millis();
+        // Restart the count on a change, or on the first look in this step.
+        if (sig != this->intervals_sig_ || (int32_t) (this->intervals_since_ - this->step_at_) < 0) {
+          this->intervals_sig_ = sig;
+          this->intervals_since_ = now;
+        }
+        if (now - this->intervals_since_ < SPREAD_STABLE_MS && this->in_step_() < SPREAD_WAIT_CAP_MS)
+          return;
         const uint16_t x = this->spread_interval_(c.open);
         if (x == 0) {
           char reason[36];
@@ -602,8 +743,9 @@ void ConnLab::loop() {
       if (!idle)
         ESP_LOGW(TAG, "Not every link closed in time");
       this->record_row_();
-      this->case_index_++;
-      if (this->case_index_ < this->cases_.size()) {
+      this->run_pos_++;
+      if (this->run_pos_ < this->run_list_.size()) {
+        this->case_index_ = this->run_list_[this->run_pos_];
         this->go_(Step::CASE_BEGIN);
       } else {
         this->print_line_ = 0;
@@ -633,8 +775,9 @@ void ConnLab::loop() {
 
 bool ConnLab::print_summary_line_(size_t line) {
   if (line == 0) {
-    ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured.",
-             CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size());
+    ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured. Tests: %s.",
+             CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size(),
+             this->selection_.c_str());
     return true;
   }
   if (line == 1) {
@@ -646,15 +789,15 @@ bool ConnLab::print_summary_line_(size_t line) {
   if (i < this->rows_.size()) {
     const Row &r = this->rows_[i];
     char desc[48];
-    this->describe_case_(this->cases_[i], desc, sizeof(desc));
+    this->describe_case_(this->cases_[r.number], desc, sizeof(desc));
     char updates[16];
     snprintf(updates, sizeof(updates), "%u/%u", r.updates_applied, r.updates_not_applied);
-    ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-35s | %-7u | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
+    ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-35s | %-7u | %-11s | %-20s | %-4u | %s", (unsigned) r.number + 1,
              desc, r.free, r.links, r.stopped, r.retries, updates, r.change[0] ? r.change : "-", r.lost,
              r.intervals);
     return true;
   }
-  ESP_LOGI(TAG, "CONN_LAB| end. Reboot to run again.");
+  ESP_LOGI(TAG, "CONN_LAB| end. Press Run tests or reboot to run again.");
   return false;
 }
 

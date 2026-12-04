@@ -1,9 +1,10 @@
-# Debug-only build for bt-proxy-2: tests which connection intervals the
-# Bluetooth controller accepts with several links open. No bluetooth_proxy, so
-# Home Assistant can't connect through this board while it runs. The tests
-# start 20 s after boot; the summary table is printed at the end (lines start
-# with CONN_LAB|) and again every 2 minutes. Reboot to run again. Flash the
-# normal proxy YAML back afterwards.
+# Debug-only build: tests which connection intervals the Bluetooth controller
+# accepts with several links open. No bluetooth_proxy, so Home Assistant can't
+# connect through this board while it runs. The selected tests start 20 s
+# after boot; the summary table is printed at the end (lines start with
+# CONN_LAB|) and again every 2 minutes. To run other rows, set Tests (for
+# example 89 or 59-63,89; all or empty for every row) and press Run tests, or
+# reboot. Flash the normal proxy YAML back afterwards.
 
 substitutions:
   name: bt-proxy-2
@@ -50,16 +51,43 @@ psram:
   speed: 80MHz
 
 esp32_ble:
-  max_connections: 5
+  max_connections: 7
 
 esp32_ble_tracker:
   scan_parameters:
     active: true
 
 conn_lab:
+  id: lab
   fans:
-    - 34:CD:B0:C7:C7:CE
+    - 9C:9E:6E:C4:E7:26
     - 9C:9E:6E:C9:42:DE
+    - 34:CD:B0:C7:C7:CE
     - 34:CD:B0:C8:CD:26
+    - 7C:2C:67:17:A4:1A
     - A4:C1:38:CB:03:32
     - A4:C1:38:B0:78:61
+
+text:
+  - platform: template
+    name: Tests
+    id: lab_tests
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: all
+    max_length: 64
+    on_value:
+      - lambda: id(lab).set_selection(x);
+
+button:
+  - platform: template
+    name: Run tests
+    on_press:
+      - lambda: id(lab).run();
+
+text_sensor:
+  - platform: template
+    name: Progress
+    lambda: return id(lab).progress();
+    update_interval: 5s

@@ -40,9 +40,18 @@ Bluetooth controller accepts with several links open. It replaces **bluetooth_pr
 testing, so Home Assistant can't connect through the board.
 
 **Run it:** flash **test/bt-proxy-2-conn-lab.yaml** (ESP32-S3) or
-**test/bt-proxy-1-conn-lab.yaml** (ESP32), with up to 5 peripherals of your own under
+**test/bt-proxy-1-conn-lab.yaml** (ESP32), with up to 9 peripherals of your own under
 **fans**. The tests start 20 s after boot and log their progress. At the end a summary table
-is printed (lines starting **CONN_LAB|**) and repeated every 2 minutes. Reboot to run again.
+is printed (lines starting **CONN_LAB|**) and repeated every 2 minutes.
+
+The board's page in Home Assistant has:
+
+- **Tests:** which rows to run, for example **89** or **59-63,89**; **all** (or empty) runs
+  every row. It is kept across reboots.
+- **Run tests:** runs the selected rows now, ending a run in progress. Rebooting runs them too.
+- **Progress:** the current row and about how long is left.
+
+Rows keep their numbers, so tables from different runs can be compared.
 
 Connections go through the tracker as the proxy's do: the scan stops, then the connection
 opens, with an MTU request. A peripheral that isn't advertising is skipped, not counted as a

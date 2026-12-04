@@ -12,6 +12,7 @@
 #include "esphome/core/defines.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
 
+#include <string>
 #include <vector>
 
 #ifdef USE_ESP32
@@ -92,6 +93,7 @@ struct Case {
 };
 
 struct Row {
+  uint8_t number{0};  // index of the case in the full list
   uint8_t free{0};
   uint8_t links{0};
   char stopped[36]{};
@@ -112,11 +114,37 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
 
   void add_slot(LabSlot *slot) { this->slots_.push_back(slot); }
   void set_start_delay(uint32_t ms) { this->start_delay_ = ms; }
+  /// Which rows to run: "all" (or empty), or numbers and ranges such as "59-63,89".
+  /// Read when a run starts.
+  void set_selection(const std::string &text) { this->selection_ = text; }
+  /// Start the selected rows now, ending a run in progress.
+  void run() { this->run_requested_ = true; }
+  /// One line on where the run is, for a text sensor.
+  std::string progress() const;
 
  protected:
-  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, RETRY, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, PRINTING, DONE };
+  enum class Step : uint8_t {
+    WAIT_START,
+    RESTARTING,
+    CASE_BEGIN,
+    PICK,
+    OPENING,
+    RETRY,
+    UPDATING,
+    SETTLE,
+    CHANGE,
+    CHANGING,
+    HOLD,
+    CLOSE,
+    CLOSING,
+    PRINTING,
+    DONE
+  };
 
   void build_cases_();
+  bool ready_() const;
+  void parse_selection_();
+  void start_run_();
   void begin_case_();
   LabSlot *next_free_slot_(bool &waiting);
   void finish_building_(const char *reason);
@@ -145,12 +173,19 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   bool apps_registered_{false};
   Step step_{Step::WAIT_START};
   uint32_t step_at_{0};
-  size_t case_index_{0};
+  size_t case_index_{0};  // the current case, in cases_
+  std::string selection_{"all"};
+  bool run_requested_{false};
+  std::vector<uint8_t> run_list_;  // cases to run, in order
+  size_t run_pos_{0};              // position of the current case in run_list_
   uint32_t run_started_{0};
   size_t print_line_{0};
   LabSlot *current_{nullptr};
   uint8_t attempts_{0};  // open attempts for the current fan
   Range open_{0, 0};     // range the current fan is opened at
+  // Section 4 spread: the open links' intervals, and since when they've been so.
+  uint32_t intervals_sig_{0};
+  uint32_t intervals_since_{0};
   Row row_;
 };
 
