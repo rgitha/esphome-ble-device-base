@@ -4,17 +4,18 @@ ESPHome's **ble_device_base** component with one change: a Bluetooth proxy's fir
 connection to a device (service discovery without cache) asks for a 7.5–11.25 ms interval
 instead of a fixed 7.5 ms.
 
-## Why
+## Status: it doesn't fix what it was made for
 
-On an ESP32-S3 the Bluetooth controller refuses a new connection at a fixed 7.5 ms once
-three links are open, even with free connection slots and the open links at a slow
-interval. The proxy then stops at three connections. Allowing up to 11.25 ms lets the
-controller fit the new link in. Service discovery on a first connection can be slightly
-slower; nothing else changes.
+It was made for ESP32-S3 proxies, whose Bluetooth controller refuses new connections once
+2–3 links are open, even with free connection slots. Allowing a range was expected to let
+the controller fit the new link in.
+
+Testing showed it doesn't: with the range, the proxy still stopped at 2 links. It isn't
+recommended; stock ESPHome behaves the same or better. It stays here for testing only.
 
 ## Use
 
-Add to the proxy's YAML:
+To try it anyway, add to the proxy's YAML:
 
 ```yaml
 external_components:
