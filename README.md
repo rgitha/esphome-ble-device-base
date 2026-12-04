@@ -32,3 +32,39 @@ that tag instead of **main**, for example **@2026.11.2**.
 A GitHub Action checks for a new ESPHome release every week. It copies that release's
 **ble_device_base**, applies **patches/fast-range.patch** and commits it. If the patch no
 longer applies, the run fails and nothing changes.
+
+## conn_lab (test component, this branch only)
+
+**conn_lab** is a debug-only component that measures which connection intervals the ESP32
+Bluetooth controller accepts with several links open. It replaces **bluetooth_proxy** while
+testing, so Home Assistant can't connect through the board.
+
+**Run it:** flash **test/bt-proxy-2-conn-lab.yaml** (ESP32-S3) or
+**test/bt-proxy-1-conn-lab.yaml** (ESP32), with up to 5 peripherals of your own under
+**fans**. The tests start 20 s after boot and log their progress. At the end a summary table
+is printed (lines starting **CONN_LAB|**) and repeated every 2 minutes. Reboot to run again.
+
+Connections go through the tracker as the proxy's do: the scan stops, then the connection
+opens, with an MTU request. A peripheral that isn't advertising is skipped, not counted as a
+refusal. A refused open (failing within 1 s) is tried 4 times in all, 1 s apart.
+
+**The tests** (intervals in 1.25 ms units):
+
+- **S1:** every link at one interval, connected one at a time until refused.
+- **S2:** each new link opens at **open**, then changes to **hold**, until a new link is
+  refused.
+- **S3:** up to 3 links, each opened at 6 and changed to **hold**; then the last one is asked
+  to change to **change**.
+
+**The table:**
+
+| Column | Meaning |
+|---|---|
+| free | Peripherals that were advertising and answered |
+| links | Links open when the case stopped |
+| stopped by | Why no more links were added, with the last refusal's reason |
+| retries | Refusals that a later attempt got past |
+| upd ok/no | Changes to **hold** that took effect / didn't within 5 s |
+| change | S3: whether the change took effect, and the interval after it |
+| lost | Links that dropped during the case |
+| intervals | Each open link's interval, as the stack reports it |

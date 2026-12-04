@@ -1,0 +1,55 @@
+# Debug-only build for bt-proxy-1 (ESP32, no PSRAM): tests which connection intervals the
+# Bluetooth controller accepts with several links open. No bluetooth_proxy, so
+# Home Assistant can't connect through this board while it runs. The tests
+# start 20 s after boot; the summary table is printed at the end (lines start
+# with CONN_LAB|) and again every 2 minutes. Reboot to run again. Flash the
+# normal proxy YAML back afterwards.
+
+substitutions:
+  name: bt-proxy-1
+  friendly_name: BT-Proxy-1
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+
+external_components:
+  - source: github://rgitha/esphome-ble-device-base@conn-lab
+    components: [conn_lab]
+    refresh: 0s
+
+api:
+  encryption:
+    key: !secret bt_proxy_api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+
+logger:
+  level: VERBOSE
+  initial_level: DEBUG
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+esp32_ble:
+  max_connections: 5
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+
+conn_lab:
+  fans:
+    - 34:CD:B0:C7:C7:CE
+    - 9C:9E:6E:C9:42:DE
+    - 34:CD:B0:C8:CD:26
+    - A4:C1:38:CB:03:32
+    - A4:C1:38:B0:78:61

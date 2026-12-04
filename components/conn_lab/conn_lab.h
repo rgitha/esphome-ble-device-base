@@ -41,6 +41,10 @@ class LabSlot : public esp32_ble_tracker::ESPBTClient {
   void request_connect(uint16_t min_interval, uint16_t max_interval, uint8_t address_type);
   /// Ask an open link to change to this interval range.
   void request_update(uint16_t min_interval, uint16_t max_interval);
+  /// The link's interval as the stack has it now, 0 if not known.
+  uint16_t read_interval();
+  /// Whether the link's interval is now in the range last asked for.
+  bool update_applied() { uint16_t i = this->read_interval(); return i >= this->want_min_ && i <= this->want_max_; }
 
   uint8_t index() const { return this->index_; }
   uint64_t address() const { return this->address_; }
@@ -52,9 +56,6 @@ class LabSlot : public esp32_ble_tracker::ESPBTClient {
   int open_status{0};
   int connect_reason{-1};  // disconnect reason seen while connecting, -1 if none
   uint16_t interval{0};    // current interval, 0 if not linked
-  Outcome update_outcome{Outcome::NONE};
-  int update_status{0};
-  bool update_pending{false};
   bool lost{false};
   int lost_reason{0};
   uint32_t closed_at{0};  // when the link last closed (or 0)
@@ -72,6 +73,8 @@ class LabSlot : public esp32_ble_tracker::ESPBTClient {
   uint16_t min_interval_{6};
   uint16_t max_interval_{6};
   uint32_t open_started_{0};
+  uint16_t want_min_{0};
+  uint16_t want_max_{0};
 };
 
 struct Range {
@@ -92,9 +95,8 @@ struct Row {
   uint8_t links{0};
   char stopped[36]{};
   uint8_t retries{0};  // refusals a later attempt got past
-  uint8_t updates_ok{0};
-  uint8_t updates_refused{0};
-  uint8_t updates_none{0};
+  uint8_t updates_applied{0};
+  uint8_t updates_not_applied{0};
   char change[28]{};
   uint8_t lost{0};
   char intervals[32]{};
@@ -137,6 +139,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   Step step_{Step::WAIT_START};
   uint32_t step_at_{0};
   size_t case_index_{0};
+  uint32_t run_started_{0};
   LabSlot *current_{nullptr};
   uint8_t attempts_{0};  // open attempts for the current fan
   Row row_;

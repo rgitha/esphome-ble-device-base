@@ -5,6 +5,9 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
+#include "esphome/core/version.h"
+
+#include <esp_system.h>
 
 #include <algorithm>
 #include <cinttypes>
@@ -83,8 +86,8 @@ void LabSlot::request_connect(uint16_t min_interval, uint16_t max_interval, uint
   this->open_status = 0;
   this->connect_reason = -1;
   this->interval = 0;
-  this->update_pending = false;
-  this->update_outcome = Outcome::NONE;
+  this->want_min_ = 0;
+  this->want_max_ = 0;
   // The tracker stops the scan and calls connect(), as for a proxy connection.
   this->set_state(ClientState::DISCOVERED);
 }
@@ -137,16 +140,19 @@ void LabSlot::request_update(uint16_t min_interval, uint16_t max_interval) {
   params.max_int = max_interval;
   params.latency = 0;
   params.timeout = UPDATE_TIMEOUT;
-  this->update_outcome = Outcome::NONE;
-  this->update_status = 0;
-  this->update_pending = true;
+  this->want_min_ = min_interval;
+  this->want_max_ = max_interval;
   esp_err_t err = esp_ble_gap_update_conn_params(&params);
-  if (err != ESP_OK) {
+  if (err != ESP_OK)
     ESP_LOGW(TAG, "fan%u: esp_ble_gap_update_conn_params failed: %d", this->index_ + 1, err);
-    this->update_pending = false;
-    this->update_status = err;
-    this->update_outcome = Outcome::FAILED;
-  }
+}
+
+uint16_t LabSlot::read_interval() {
+  esp_gap_conn_params_t params{};
+  if (esp_ble_get_current_conn_params(this->bda_, &params) != ESP_OK)
+    return 0;
+  this->interval = params.interval;
+  return params.interval;
 }
 
 bool LabSlot::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -188,6 +194,7 @@ bool LabSlot::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
           break;
         }
         this->set_state(ClientState::ESTABLISHED);
+        this->read_interval();
         this->open_outcome = Outcome::OK;
       } else {
         this->open_status = param->open.status;
@@ -239,20 +246,8 @@ bool LabSlot::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
 }
 
 void LabSlot::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
-  if (event != ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT || !this->matches_(param->update_conn_params.bda))
-    return;
-  const auto &p = param->update_conn_params;
-  const bool asked = this->update_pending;
-  if (p.status == ESP_BT_STATUS_SUCCESS)
-    this->interval = p.conn_int;
-  ESP_LOGI(TAG, "fan%u: params %s: status=%d interval=%u (%s)", this->index_ + 1,
-           p.status == ESP_BT_STATUS_SUCCESS ? "updated" : "update refused", p.status, p.conn_int,
-           asked ? "asked" : "not asked");
-  if (asked) {
-    this->update_pending = false;
-    this->update_status = p.status;
-    this->update_outcome = p.status == ESP_BT_STATUS_SUCCESS ? Outcome::OK : Outcome::REFUSED;
-  }
+  // esp32_ble doesn't pass on ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT (it only
+  // logs it), so updates are checked with read_interval() instead.
 }
 
 // ---- ConnLab ----
@@ -272,13 +267,13 @@ void ConnLab::build_cases_() {
     this->cases_.push_back({1, {x, x}, 0, {0, 0}, fans});
   // 2: links held at A; each new link opens at B, then changes to A.
   const Range opens2[] = {{6, 6}, {7, 9}, {6, 9}, {12, 12}};
-  for (uint16_t a : {6, 9, 60, 72, 80})
+  for (uint16_t a : {6, 9, 11, 13, 17, 23, 24, 30, 50, 55, 60, 72, 80})
     for (const auto &b : opens2)
       this->cases_.push_back({2, b, a, {0, 0}, fans});
   // 3: up to three links at A (each opened at 6, then changed to A); then
   // the last one is asked to change to B.
   const Range changes3[] = {{6, 6}, {7, 9}, {9, 9}, {12, 12}, {60, 60}};
-  for (uint16_t a : {6, 9, 60, 72, 80})
+  for (uint16_t a : {6, 9, 55, 60, 72, 80})
     for (const auto &b : changes3)
       this->cases_.push_back({3, {6, 6}, a, b, std::min<uint8_t>(fans, SECTION3_LINKS)});
 }
@@ -310,6 +305,15 @@ void ConnLab::begin_case_() {
   for (auto *slot : this->slots_)
     slot->lost = false;
   this->current_ = nullptr;
+  const unsigned done = this->case_index_, total = this->cases_.size();
+  const uint32_t elapsed_min = (millis() - this->run_started_) / 60000;
+  if (done == 0) {
+    ESP_LOGI(TAG, "CONN_LAB progress 0/%u (0%%)", total);
+  } else {
+    const uint32_t left_min = (uint32_t) ((uint64_t) (millis() - this->run_started_) * (total - done) / done / 60000);
+    ESP_LOGI(TAG, "CONN_LAB progress %u/%u (%u%%), %" PRIu32 " min elapsed, about %" PRIu32 " min left", done, total,
+             done * 100 / total, elapsed_min, left_min);
+  }
   char desc[48];
   this->describe_case_(c, desc, sizeof(desc));
   ESP_LOGI(TAG, "=== case %u/%u: %s ===", (unsigned) this->case_index_ + 1, (unsigned) this->cases_.size(), desc);
@@ -373,6 +377,7 @@ void ConnLab::loop() {
         }
       }
       this->case_index_ = 0;
+      this->run_started_ = millis();
       this->go_(Step::CASE_BEGIN);
       break;
     }
@@ -465,17 +470,16 @@ void ConnLab::loop() {
 
     case Step::UPDATING: {
       LabSlot *slot = this->current_;
-      if (slot->update_pending && this->in_step_() < UPDATE_WAIT_MS)
+      const bool applied = slot->update_applied();
+      if (!applied && this->in_step_() < UPDATE_WAIT_MS)
         return;
-      if (slot->update_pending) {
-        slot->update_pending = false;
-        this->row_.updates_none++;
-        ESP_LOGI(TAG, "fan%u: no answer to the interval change", slot->index() + 1);
-      } else if (slot->update_outcome == Outcome::OK) {
-        this->row_.updates_ok++;
+      if (applied) {
+        this->row_.updates_applied++;
       } else {
-        this->row_.updates_refused++;
+        this->row_.updates_not_applied++;
       }
+      ESP_LOGI(TAG, "fan%u: change to %u %s, interval=%u", slot->index() + 1, this->cases_[this->case_index_].hold,
+               applied ? "applied" : "not applied", slot->interval);
       this->go_(Step::SETTLE);
       break;
     }
@@ -508,16 +512,11 @@ void ConnLab::loop() {
 
     case Step::CHANGING: {
       LabSlot *slot = this->current_;
-      if (slot->update_pending && this->in_step_() < UPDATE_WAIT_MS)
+      const bool applied = slot->update_applied();
+      if (!applied && this->in_step_() < UPDATE_WAIT_MS)
         return;
-      if (slot->update_pending) {
-        slot->update_pending = false;
-        snprintf(this->row_.change, sizeof(this->row_.change), "no answer");
-      } else if (slot->update_outcome == Outcome::OK) {
-        snprintf(this->row_.change, sizeof(this->row_.change), "OK interval=%u", slot->interval);
-      } else {
-        snprintf(this->row_.change, sizeof(this->row_.change), "refused status=%d", slot->update_status);
-      }
+      snprintf(this->row_.change, sizeof(this->row_.change), "%s, now %u", applied ? "applied" : "not applied",
+               slot->interval);
       ESP_LOGI(TAG, "fan%u: change %s", slot->index() + 1, this->row_.change);
       this->go_(Step::HOLD);
       break;
@@ -533,7 +532,7 @@ void ConnLab::loop() {
           this->row_.lost++;
         if (slot->state() == ClientState::ESTABLISHED && n < sizeof(this->row_.intervals) - 1) {
           int w = snprintf(this->row_.intervals + n, sizeof(this->row_.intervals) - n, "%s%u", n ? "," : "",
-                           slot->interval);
+                           slot->read_interval());
           if (w > 0)
             n += w;
         }
@@ -581,15 +580,16 @@ void ConnLab::loop() {
 }
 
 void ConnLab::print_summary_() {
-  ESP_LOGI(TAG, "CONN_LAB| Intervals in 1.25 ms units. %u fans configured.", (unsigned) this->slots_.size());
+  ESP_LOGI(TAG, "CONN_LAB| %s, ESPHome %s, ESP-IDF %s. Intervals in 1.25 ms units. %u fans configured.",
+           CONFIG_IDF_TARGET, ESPHOME_VERSION, esp_get_idf_version(), (unsigned) this->slots_.size());
   ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-35s | %-7s | %-11s | %-20s | %-4s | %s", "#", "test",
-           "free", "links", "stopped by", "retries", "upd ok/r/-", "change", "lost", "intervals");
+           "free", "links", "stopped by", "retries", "upd ok/no", "change", "lost", "intervals");
   for (size_t i = 0; i < this->rows_.size(); i++) {
     const Row &r = this->rows_[i];
     char desc[48];
     this->describe_case_(this->cases_[i], desc, sizeof(desc));
     char updates[16];
-    snprintf(updates, sizeof(updates), "%u/%u/%u", r.updates_ok, r.updates_refused, r.updates_none);
+    snprintf(updates, sizeof(updates), "%u/%u", r.updates_applied, r.updates_not_applied);
     ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-35s | %-7u | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
              desc, r.free, r.links, r.stopped, r.retries, updates, r.change[0] ? r.change : "-", r.lost,
              r.intervals);
