@@ -40,6 +40,9 @@ static constexpr uint32_t FRESH_MS = 10000;
 static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
 static constexpr uint32_t REPRINT_MS = 120000;
 static constexpr uint8_t SECTION3_LINKS = 3;
+// A refused open is tried this many times in all, this far apart.
+static constexpr uint8_t OPEN_ATTEMPTS = 4;
+static constexpr uint32_t RETRY_GAP_MS = 1000;
 
 static const char *outcome_str(Outcome outcome) {
   switch (outcome) {
@@ -394,6 +397,7 @@ void ConnLab::loop() {
       }
       this->row_.free++;
       this->current_ = slot;
+      this->attempts_ = 1;
       ESP_LOGI(TAG, "fan%u: opening at %u-%u with %u link(s) open", slot->index() + 1, c.open.min, c.open.max,
                this->row_.links);
       slot->request_connect(c.open.min, c.open.max, this->address_types_[slot->index()]);
@@ -418,6 +422,7 @@ void ConnLab::loop() {
       switch (slot->open_outcome) {
         case Outcome::OK:
           this->row_.links++;
+          this->row_.retries += this->attempts_ - 1;
           if (c.hold != 0) {
             slot->request_update(c.hold, c.hold);
             this->go_(Step::UPDATING);
@@ -426,9 +431,16 @@ void ConnLab::loop() {
           }
           break;
         case Outcome::REFUSED: {
-          char reason[28];
-          snprintf(reason, sizeof(reason), "refused at link %u (0x%02x)", this->row_.links + 1,
-                   slot->connect_reason < 0 ? slot->open_status : slot->connect_reason);
+          if (this->attempts_ < OPEN_ATTEMPTS) {
+            ESP_LOGI(TAG, "fan%u: refused, trying again (%u/%u)", slot->index() + 1, this->attempts_ + 1,
+                     OPEN_ATTEMPTS);
+            this->attempts_++;
+            this->go_(Step::RETRY);
+            break;
+          }
+          char reason[36];
+          snprintf(reason, sizeof(reason), "refused %u/%u at link %u (0x%02x)", OPEN_ATTEMPTS, OPEN_ATTEMPTS,
+                   this->row_.links + 1, slot->connect_reason < 0 ? slot->open_status : slot->connect_reason);
           this->finish_building_(reason);
           break;
         }
@@ -438,6 +450,16 @@ void ConnLab::loop() {
           this->go_(Step::SETTLE);
           break;
       }
+      break;
+    }
+
+    case Step::RETRY: {
+      if (this->in_step_() < RETRY_GAP_MS)
+        return;
+      const Case &c = this->cases_[this->case_index_];
+      LabSlot *slot = this->current_;
+      slot->request_connect(c.open.min, c.open.max, this->address_types_[slot->index()]);
+      this->go_(Step::OPENING);
       break;
     }
 
@@ -560,16 +582,17 @@ void ConnLab::loop() {
 
 void ConnLab::print_summary_() {
   ESP_LOGI(TAG, "CONN_LAB| Intervals in 1.25 ms units. %u fans configured.", (unsigned) this->slots_.size());
-  ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-27s | %-11s | %-20s | %-4s | %s", "#", "test", "free",
-           "links", "stopped by", "upd ok/r/-", "change", "lost", "intervals");
+  ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-35s | %-7s | %-11s | %-20s | %-4s | %s", "#", "test",
+           "free", "links", "stopped by", "retries", "upd ok/r/-", "change", "lost", "intervals");
   for (size_t i = 0; i < this->rows_.size(); i++) {
     const Row &r = this->rows_[i];
     char desc[48];
     this->describe_case_(this->cases_[i], desc, sizeof(desc));
     char updates[16];
     snprintf(updates, sizeof(updates), "%u/%u/%u", r.updates_ok, r.updates_refused, r.updates_none);
-    ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-27s | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
-             desc, r.free, r.links, r.stopped, updates, r.change[0] ? r.change : "-", r.lost, r.intervals);
+    ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-35s | %-7u | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
+             desc, r.free, r.links, r.stopped, r.retries, updates, r.change[0] ? r.change : "-", r.lost,
+             r.intervals);
   }
   ESP_LOGI(TAG, "CONN_LAB| end. Reboot to run again.");
 }

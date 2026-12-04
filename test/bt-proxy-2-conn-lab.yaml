@@ -21,7 +21,7 @@ external_components:
 
 api:
   encryption:
-    key: !secret bt_proxy_2_api_key  # or paste the key from the proxy YAML
+    key: !secret bt_proxy_api_key
 
 wifi:
   ssid: !secret wifi_ssid

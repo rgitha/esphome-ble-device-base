@@ -90,7 +90,8 @@ struct Case {
 struct Row {
   uint8_t free{0};
   uint8_t links{0};
-  char stopped[28]{};
+  char stopped[36]{};
+  uint8_t retries{0};  // refusals a later attempt got past
   uint8_t updates_ok{0};
   uint8_t updates_refused{0};
   uint8_t updates_none{0};
@@ -110,7 +111,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   void set_start_delay(uint32_t ms) { this->start_delay_ = ms; }
 
  protected:
-  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, DONE };
+  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, RETRY, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, DONE };
 
   void build_cases_();
   void begin_case_();
@@ -137,6 +138,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   uint32_t step_at_{0};
   size_t case_index_{0};
   LabSlot *current_{nullptr};
+  uint8_t attempts_{0};  // open attempts for the current fan
   Row row_;
 };
 
