@@ -1,0 +1,145 @@
+#pragma once
+
+// conn_lab: a debug-only test of which connection intervals the ESP32
+// Bluetooth controller accepts with several links open. It runs a fixed
+// matrix by itself from boot and ends with a summary table in the log.
+//
+// Each fan gets a slot that is a tracker client, as a proxy connection is, so
+// the tracker stops scanning and promotes a connect exactly as it does for
+// bluetooth_proxy. Intervals are in 1.25 ms units.
+
+#include "esphome/core/component.h"
+#include "esphome/core/defines.h"
+#include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
+
+#include <vector>
+
+#ifdef USE_ESP32
+
+namespace esphome::conn_lab {
+
+using ble_device_base::ClientState;
+using esp32_ble_tracker::ESPBTDevice;
+
+enum class Outcome : uint8_t { NONE, OK, REFUSED, FAILED, TIMEOUT };
+
+class LabSlot : public esp32_ble_tracker::ESPBTClient {
+ public:
+  LabSlot(uint8_t index, uint64_t address);
+
+  bool wants_parsed_advertisements() override { return false; }
+  bool parse_device(const ESPBTDevice &device) override { return false; }
+  bool gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                           esp_ble_gattc_cb_param_t *param) override;
+  void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) override;
+  void connect() override;
+  void disconnect() override;
+
+  void register_app();
+  bool registered() const { return this->gattc_if_ != ESP_GATT_IF_NONE; }
+  /// Ask the tracker to connect with this interval range.
+  void request_connect(uint16_t min_interval, uint16_t max_interval, uint8_t address_type);
+  /// Ask an open link to change to this interval range.
+  void request_update(uint16_t min_interval, uint16_t max_interval);
+
+  uint8_t index() const { return this->index_; }
+  uint64_t address() const { return this->address_; }
+  const char *address_str() const { return this->address_str_; }
+
+  // Results of the last open and update, read by ConnLab.
+  Outcome open_outcome{Outcome::NONE};
+  uint32_t open_ms{0};
+  int open_status{0};
+  int connect_reason{-1};  // disconnect reason seen while connecting, -1 if none
+  uint16_t interval{0};    // current interval, 0 if not linked
+  Outcome update_outcome{Outcome::NONE};
+  int update_status{0};
+  bool update_pending{false};
+  bool lost{false};
+  int lost_reason{0};
+  uint32_t closed_at{0};  // when the link last closed (or 0)
+
+ protected:
+  bool matches_(const uint8_t *bda) const { return memcmp(bda, this->bda_, sizeof(esp_bd_addr_t)) == 0; }
+
+  uint8_t index_;
+  uint64_t address_;
+  esp_bd_addr_t bda_;
+  char address_str_[18];
+  esp_gatt_if_t gattc_if_{ESP_GATT_IF_NONE};
+  uint16_t conn_id_{0xFFFF};
+  uint8_t address_type_{BLE_ADDR_TYPE_PUBLIC};
+  uint16_t min_interval_{6};
+  uint16_t max_interval_{6};
+  uint32_t open_started_{0};
+};
+
+struct Range {
+  uint16_t min;
+  uint16_t max;
+};
+
+struct Case {
+  uint8_t section;  // 1 same interval, 2 new link next to held links, 3 change an open link
+  Range open;       // interval range for each new link
+  uint16_t hold;    // interval each link is changed to once open, 0 to leave it
+  Range change;     // section 3: the change asked of the last link
+  uint8_t max_links;
+};
+
+struct Row {
+  uint8_t free{0};
+  uint8_t links{0};
+  char stopped[28]{};
+  uint8_t updates_ok{0};
+  uint8_t updates_refused{0};
+  uint8_t updates_none{0};
+  char change[28]{};
+  uint8_t lost{0};
+  char intervals[32]{};
+};
+
+class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener {
+ public:
+  void setup() override;
+  void loop() override;
+  float get_setup_priority() const override { return setup_priority::AFTER_BLUETOOTH; }
+  bool parse_device(const ESPBTDevice &device) override;
+
+  void add_slot(LabSlot *slot) { this->slots_.push_back(slot); }
+  void set_start_delay(uint32_t ms) { this->start_delay_ = ms; }
+
+ protected:
+  enum class Step : uint8_t { WAIT_START, CASE_BEGIN, PICK, OPENING, UPDATING, SETTLE, CHANGE, CHANGING, HOLD, CLOSE, CLOSING, DONE };
+
+  void build_cases_();
+  void begin_case_();
+  LabSlot *next_free_slot_(bool &waiting);
+  void finish_building_(const char *reason);
+  void record_row_();
+  void print_summary_();
+  void go_(Step step) {
+    this->step_ = step;
+    this->step_at_ = millis();
+  }
+  uint32_t in_step_() const { return millis() - this->step_at_; }
+  void describe_case_(const Case &c, char *out, size_t len) const;
+
+  std::vector<LabSlot *> slots_;
+  std::vector<uint32_t> last_seen_;
+  std::vector<uint8_t> address_types_;
+  std::vector<Case> cases_;
+  std::vector<Row> rows_;
+  std::vector<bool> tried_;  // per slot, in the current case
+  uint32_t start_delay_{20000};
+  bool apps_registered_{false};
+  Step step_{Step::WAIT_START};
+  uint32_t step_at_{0};
+  size_t case_index_{0};
+  LabSlot *current_{nullptr};
+  Row row_;
+};
+
+}  // namespace esphome::conn_lab
+
+#endif  // USE_ESP32

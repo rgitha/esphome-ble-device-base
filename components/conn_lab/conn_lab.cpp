@@ -1,0 +1,579 @@
+#include "conn_lab.h"
+
+#ifdef USE_ESP32
+
+#include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
+#include <esp_idf_version.h>
+
+// cancel_open exists from ESP-IDF 5.5.5 and 6.0.1 (as in bluetooth_connection).
+#if (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 5) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)) || \
+    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 1)
+#define CONN_LAB_HAS_CANCEL_OPEN
+#endif
+
+namespace esphome::conn_lab {
+
+static const char *const TAG = "conn_lab";
+
+// Connection supervision timeouts (10 ms units), as the proxy uses them.
+static constexpr uint16_t OPEN_TIMEOUT = 1000;
+static constexpr uint16_t UPDATE_TIMEOUT = 800;
+// An open that fails sooner than this was refused by the controller; a fan
+// that doesn't answer takes far longer.
+static constexpr uint32_t REFUSED_WITHIN_MS = 1000;
+static constexpr uint32_t OPEN_GIVE_UP_MS = 40000;
+static constexpr uint32_t UPDATE_WAIT_MS = 5000;
+static constexpr uint32_t SETTLE_MS = 500;
+static constexpr uint32_t HOLD_MS = 2000;
+static constexpr uint32_t CLOSE_WAIT_MS = 15000;
+// A fan counts as free if it advertised this recently (and since we last
+// closed a link to it).
+static constexpr uint32_t FRESH_MS = 10000;
+// After closing a link, wait this long for the fan to advertise again.
+static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
+static constexpr uint32_t REPRINT_MS = 120000;
+static constexpr uint8_t SECTION3_LINKS = 3;
+
+static const char *outcome_str(Outcome outcome) {
+  switch (outcome) {
+    case Outcome::OK:
+      return "OK";
+    case Outcome::REFUSED:
+      return "REFUSED";
+    case Outcome::FAILED:
+      return "FAILED";
+    case Outcome::TIMEOUT:
+      return "TIMEOUT";
+    default:
+      return "NONE";
+  }
+}
+
+// ---- LabSlot ----
+
+LabSlot::LabSlot(uint8_t index, uint64_t address) : index_(index), address_(address) {
+  for (uint8_t i = 0; i < 6; i++)
+    this->bda_[i] = (address >> (40 - 8 * i)) & 0xFF;
+  format_mac_addr_upper(this->bda_, this->address_str_);
+  this->set_state(ClientState::INIT);
+}
+
+void LabSlot::register_app() {
+  esp_err_t err = esp_ble_gattc_app_register(this->app_id);
+  if (err != ESP_OK)
+    ESP_LOGE(TAG, "fan%u: gattc app register failed: %d", this->index_ + 1, err);
+}
+
+void LabSlot::request_connect(uint16_t min_interval, uint16_t max_interval, uint8_t address_type) {
+  this->min_interval_ = min_interval;
+  this->max_interval_ = max_interval;
+  this->address_type_ = address_type;
+  this->open_outcome = Outcome::NONE;
+  this->open_ms = 0;
+  this->open_status = 0;
+  this->connect_reason = -1;
+  this->interval = 0;
+  this->update_pending = false;
+  this->update_outcome = Outcome::NONE;
+  // The tracker stops the scan and calls connect(), as for a proxy connection.
+  this->set_state(ClientState::DISCOVERED);
+}
+
+void LabSlot::connect() {
+  this->set_state(ClientState::CONNECTING);
+  this->open_started_ = millis();
+  esp_ble_gap_set_prefer_conn_params(this->bda_, this->min_interval_, this->max_interval_, 0, OPEN_TIMEOUT);
+  esp_err_t err = esp_ble_gattc_open(this->gattc_if_, this->bda_, static_cast<esp_ble_addr_type_t>(this->address_type_),
+                                     true);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "fan%u: esp_ble_gattc_open failed: %d", this->index_ + 1, err);
+    this->open_status = err;
+    this->open_outcome = Outcome::FAILED;
+    this->set_state(ClientState::IDLE);
+  }
+}
+
+void LabSlot::disconnect() {
+  switch (this->state()) {
+    case ClientState::CONNECTED:
+    case ClientState::ESTABLISHED:
+      this->set_state(ClientState::DISCONNECTING);
+      esp_ble_gattc_close(this->gattc_if_, this->conn_id_);
+      break;
+    case ClientState::CONNECTING:
+      // Close it when OPEN_EVT comes, or cancel the pending open.
+      this->want_disconnect_ = true;
+#ifdef CONN_LAB_HAS_CANCEL_OPEN
+      {
+        esp_ble_gattc_cancel_open_params_t params{};
+        params.gattc_if = this->gattc_if_;
+        memcpy(params.remote_bda, this->bda_, sizeof(esp_bd_addr_t));
+        esp_ble_gattc_cancel_open(&params);
+      }
+#endif
+      break;
+    case ClientState::DISCOVERED:
+      this->set_state(ClientState::IDLE);
+      break;
+    default:
+      break;
+  }
+}
+
+void LabSlot::request_update(uint16_t min_interval, uint16_t max_interval) {
+  esp_ble_conn_update_params_t params = {};
+  memcpy(params.bda, this->bda_, sizeof(esp_bd_addr_t));
+  params.min_int = min_interval;
+  params.max_int = max_interval;
+  params.latency = 0;
+  params.timeout = UPDATE_TIMEOUT;
+  this->update_outcome = Outcome::NONE;
+  this->update_status = 0;
+  this->update_pending = true;
+  esp_err_t err = esp_ble_gap_update_conn_params(&params);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "fan%u: esp_ble_gap_update_conn_params failed: %d", this->index_ + 1, err);
+    this->update_pending = false;
+    this->update_status = err;
+    this->update_outcome = Outcome::FAILED;
+  }
+}
+
+bool LabSlot::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
+                                  esp_ble_gattc_cb_param_t *param) {
+  if (event == ESP_GATTC_REG_EVT) {
+    if (param->reg.app_id != this->app_id)
+      return false;
+    if (param->reg.status == ESP_GATT_OK) {
+      this->gattc_if_ = gattc_if;
+      this->set_state(ClientState::IDLE);
+    } else {
+      ESP_LOGE(TAG, "fan%u: gattc app registration failed, status=%d", this->index_ + 1, param->reg.status);
+    }
+    return true;
+  }
+  if (gattc_if != ESP_GATT_IF_NONE && gattc_if != this->gattc_if_)
+    return false;
+
+  switch (event) {
+    case ESP_GATTC_CONNECT_EVT: {
+      if (!this->matches_(param->connect.remote_bda) || this->state() != ClientState::CONNECTING)
+        return false;
+      this->conn_id_ = param->connect.conn_id;
+      this->interval = param->connect.conn_params.interval;
+      // As the proxy does.
+      esp_ble_gattc_send_mtu_req(this->gattc_if_, param->connect.conn_id);
+      break;
+    }
+    case ESP_GATTC_OPEN_EVT: {
+      if (!this->matches_(param->open.remote_bda))
+        return false;
+      this->open_ms = millis() - this->open_started_;
+      if (param->open.status == ESP_GATT_OK) {
+        this->conn_id_ = param->open.conn_id;
+        if (this->want_disconnect_) {
+          this->set_state(ClientState::DISCONNECTING);
+          esp_ble_gattc_close(this->gattc_if_, this->conn_id_);
+          this->open_outcome = Outcome::TIMEOUT;
+          break;
+        }
+        this->set_state(ClientState::ESTABLISHED);
+        this->open_outcome = Outcome::OK;
+      } else {
+        this->open_status = param->open.status;
+        this->interval = 0;
+        this->open_outcome = this->open_ms < REFUSED_WITHIN_MS ? Outcome::REFUSED : Outcome::FAILED;
+        this->set_state(ClientState::IDLE);
+      }
+      break;
+    }
+    case ESP_GATTC_DISCONNECT_EVT: {
+      if (!this->matches_(param->disconnect.remote_bda))
+        return false;
+      if (this->state() == ClientState::CONNECTING) {
+        this->connect_reason = param->disconnect.reason;
+      } else if (this->state() == ClientState::ESTABLISHED) {
+        this->lost = true;
+        this->lost_reason = param->disconnect.reason;
+        ESP_LOGW(TAG, "fan%u: link lost, reason=0x%02x", this->index_ + 1, param->disconnect.reason);
+        this->set_state(ClientState::DISCONNECTING);
+      }
+      this->interval = 0;
+      break;
+    }
+    case ESP_GATTC_CLOSE_EVT: {
+      if (!this->matches_(param->close.remote_bda))
+        return false;
+      if (this->state() == ClientState::DISCONNECTING || this->state() == ClientState::ESTABLISHED) {
+        this->interval = 0;
+        this->closed_at = millis();
+        this->set_state(ClientState::IDLE);
+      }
+      break;
+    }
+#ifdef CONN_LAB_HAS_CANCEL_OPEN
+    case ESP_GATTC_CANCEL_OPEN_EVT: {
+      if (!this->matches_(param->cancel_open.remote_bda))
+        return false;
+      if (param->cancel_open.status == ESP_GATT_OK && this->state() == ClientState::CONNECTING) {
+        this->open_outcome = Outcome::TIMEOUT;
+        this->set_state(ClientState::IDLE);
+      }
+      break;
+    }
+#endif
+    default:
+      break;
+  }
+  return true;
+}
+
+void LabSlot::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
+  if (event != ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT || !this->matches_(param->update_conn_params.bda))
+    return;
+  const auto &p = param->update_conn_params;
+  const bool asked = this->update_pending;
+  if (p.status == ESP_BT_STATUS_SUCCESS)
+    this->interval = p.conn_int;
+  ESP_LOGI(TAG, "fan%u: params %s: status=%d interval=%u (%s)", this->index_ + 1,
+           p.status == ESP_BT_STATUS_SUCCESS ? "updated" : "update refused", p.status, p.conn_int,
+           asked ? "asked" : "not asked");
+  if (asked) {
+    this->update_pending = false;
+    this->update_status = p.status;
+    this->update_outcome = p.status == ESP_BT_STATUS_SUCCESS ? Outcome::OK : Outcome::REFUSED;
+  }
+}
+
+// ---- ConnLab ----
+
+void ConnLab::setup() {
+  this->last_seen_.assign(this->slots_.size(), 0);
+  this->address_types_.assign(this->slots_.size(), BLE_ADDR_TYPE_PUBLIC);
+  this->tried_.assign(this->slots_.size(), false);
+  this->build_cases_();
+  this->go_(Step::WAIT_START);
+}
+
+void ConnLab::build_cases_() {
+  const uint8_t fans = this->slots_.size();
+  // 1: every link at the same interval, connected one at a time until refused.
+  for (uint16_t x : {6, 9, 12, 24, 60, 72})
+    this->cases_.push_back({1, {x, x}, 0, {0, 0}, fans});
+  // 2: links held at A; each new link opens at B, then changes to A.
+  const Range opens2[] = {{6, 6}, {7, 9}, {6, 9}, {12, 12}};
+  for (uint16_t a : {6, 9, 60, 72, 80})
+    for (const auto &b : opens2)
+      this->cases_.push_back({2, b, a, {0, 0}, fans});
+  // 3: up to three links at A (each opened at 6, then changed to A); then
+  // the last one is asked to change to B.
+  const Range changes3[] = {{6, 6}, {7, 9}, {9, 9}, {12, 12}, {60, 60}};
+  for (uint16_t a : {6, 9, 60, 72, 80})
+    for (const auto &b : changes3)
+      this->cases_.push_back({3, {6, 6}, a, b, std::min<uint8_t>(fans, SECTION3_LINKS)});
+}
+
+bool ConnLab::parse_device(const ESPBTDevice &device) {
+  const uint64_t address = device.address_uint64();
+  for (size_t i = 0; i < this->slots_.size(); i++) {
+    if (this->slots_[i]->address() == address) {
+      this->last_seen_[i] = millis();
+      this->address_types_[i] = device.get_address_type();
+      return false;
+    }
+  }
+  return false;
+}
+
+void ConnLab::describe_case_(const Case &c, char *out, size_t len) const {
+  int n = snprintf(out, len, "S%u open %u-%u", c.section, c.open.min, c.open.max);
+  if (c.hold != 0 && n > 0 && (size_t) n < len)
+    n += snprintf(out + n, len - n, " hold %u", c.hold);
+  if (c.section == 3 && n > 0 && (size_t) n < len)
+    snprintf(out + n, len - n, " change %u-%u", c.change.min, c.change.max);
+}
+
+void ConnLab::begin_case_() {
+  const Case &c = this->cases_[this->case_index_];
+  this->row_ = Row{};
+  std::fill(this->tried_.begin(), this->tried_.end(), false);
+  for (auto *slot : this->slots_)
+    slot->lost = false;
+  this->current_ = nullptr;
+  char desc[48];
+  this->describe_case_(c, desc, sizeof(desc));
+  ESP_LOGI(TAG, "=== case %u/%u: %s ===", (unsigned) this->case_index_ + 1, (unsigned) this->cases_.size(), desc);
+  this->go_(Step::PICK);
+}
+
+LabSlot *ConnLab::next_free_slot_(bool &waiting) {
+  const uint32_t now = millis();
+  waiting = false;
+  for (size_t i = 0; i < this->slots_.size(); i++) {
+    LabSlot *slot = this->slots_[i];
+    if (this->tried_[i] || slot->state() != ClientState::IDLE)
+      continue;
+    const uint32_t seen = this->last_seen_[i];
+    const bool fresh = seen != 0 && now - seen < FRESH_MS &&
+                       (slot->closed_at == 0 || (int32_t) (seen - slot->closed_at) > 0);
+    if (fresh) {
+      this->tried_[i] = true;
+      return slot;
+    }
+    // Closed by us a moment ago: it should advertise again soon.
+    if (slot->closed_at != 0 && now - slot->closed_at < READVERTISE_WAIT_MS)
+      waiting = true;
+  }
+  return nullptr;
+}
+
+void ConnLab::finish_building_(const char *reason) {
+  snprintf(this->row_.stopped, sizeof(this->row_.stopped), "%s", reason);
+  ESP_LOGI(TAG, "links: %u, stopped by: %s", this->row_.links, reason);
+  this->go_(this->cases_[this->case_index_].section == 3 ? Step::CHANGE : Step::HOLD);
+}
+
+void ConnLab::record_row_() { this->rows_.push_back(this->row_); }
+
+void ConnLab::loop() {
+  switch (this->step_) {
+    case Step::WAIT_START: {
+      if (!this->apps_registered_) {
+        if (esp32_ble::global_ble == nullptr || !esp32_ble::global_ble->is_active())
+          return;
+        for (auto *slot : this->slots_)
+          slot->register_app();
+        this->apps_registered_ = true;
+      }
+      if (millis() < this->start_delay_)
+        return;
+      for (auto *slot : this->slots_) {
+        if (!slot->registered())
+          return;
+      }
+      ESP_LOGI(TAG, "Starting %u cases with %u fans", (unsigned) this->cases_.size(),
+               (unsigned) this->slots_.size());
+      for (size_t i = 0; i < this->slots_.size(); i++) {
+        const uint32_t seen = this->last_seen_[i];
+        if (seen == 0) {
+          ESP_LOGI(TAG, "fan%u %s: not heard", (unsigned) i + 1, this->slots_[i]->address_str());
+        } else {
+          ESP_LOGI(TAG, "fan%u %s: heard %" PRIu32 " ms ago", (unsigned) i + 1, this->slots_[i]->address_str(),
+                   millis() - seen);
+        }
+      }
+      this->case_index_ = 0;
+      this->go_(Step::CASE_BEGIN);
+      break;
+    }
+
+    case Step::CASE_BEGIN:
+      this->begin_case_();
+      break;
+
+    case Step::PICK: {
+      const Case &c = this->cases_[this->case_index_];
+      if (this->row_.links >= c.max_links) {
+        this->finish_building_(c.max_links == this->slots_.size() ? "all fans linked" : "test limit");
+        return;
+      }
+      bool waiting;
+      LabSlot *slot = this->next_free_slot_(waiting);
+      if (slot == nullptr) {
+        if (waiting && this->in_step_() < READVERTISE_WAIT_MS)
+          return;
+        this->finish_building_(this->row_.free == 0 ? "no fan free" : "no more free fans");
+        return;
+      }
+      this->row_.free++;
+      this->current_ = slot;
+      ESP_LOGI(TAG, "fan%u: opening at %u-%u with %u link(s) open", slot->index() + 1, c.open.min, c.open.max,
+               this->row_.links);
+      slot->request_connect(c.open.min, c.open.max, this->address_types_[slot->index()]);
+      this->go_(Step::OPENING);
+      break;
+    }
+
+    case Step::OPENING: {
+      LabSlot *slot = this->current_;
+      if (slot->open_outcome == Outcome::NONE) {
+        if (this->in_step_() > OPEN_GIVE_UP_MS && slot->state() == ClientState::CONNECTING) {
+          slot->disconnect();
+          slot->open_outcome = Outcome::TIMEOUT;
+        } else {
+          return;
+        }
+      }
+      ESP_LOGI(TAG, "fan%u: open %s in %" PRIu32 " ms, status=%d, reason=0x%02x, interval=%u", slot->index() + 1,
+               outcome_str(slot->open_outcome), slot->open_ms, slot->open_status,
+               slot->connect_reason < 0 ? 0 : slot->connect_reason, slot->interval);
+      const Case &c = this->cases_[this->case_index_];
+      switch (slot->open_outcome) {
+        case Outcome::OK:
+          this->row_.links++;
+          if (c.hold != 0) {
+            slot->request_update(c.hold, c.hold);
+            this->go_(Step::UPDATING);
+          } else {
+            this->go_(Step::SETTLE);
+          }
+          break;
+        case Outcome::REFUSED: {
+          char reason[28];
+          snprintf(reason, sizeof(reason), "refused at link %u (0x%02x)", this->row_.links + 1,
+                   slot->connect_reason < 0 ? slot->open_status : slot->connect_reason);
+          this->finish_building_(reason);
+          break;
+        }
+        default:
+          // The fan didn't answer: not free after all; try the next one.
+          this->row_.free--;
+          this->go_(Step::SETTLE);
+          break;
+      }
+      break;
+    }
+
+    case Step::UPDATING: {
+      LabSlot *slot = this->current_;
+      if (slot->update_pending && this->in_step_() < UPDATE_WAIT_MS)
+        return;
+      if (slot->update_pending) {
+        slot->update_pending = false;
+        this->row_.updates_none++;
+        ESP_LOGI(TAG, "fan%u: no answer to the interval change", slot->index() + 1);
+      } else if (slot->update_outcome == Outcome::OK) {
+        this->row_.updates_ok++;
+      } else {
+        this->row_.updates_refused++;
+      }
+      this->go_(Step::SETTLE);
+      break;
+    }
+
+    case Step::SETTLE:
+      if (this->in_step_() >= SETTLE_MS)
+        this->go_(Step::PICK);
+      break;
+
+    case Step::CHANGE: {
+      const Case &c = this->cases_[this->case_index_];
+      LabSlot *target = nullptr;
+      for (auto *slot : this->slots_) {
+        if (slot->state() == ClientState::ESTABLISHED)
+          target = slot;  // the last one opened that is still up
+      }
+      if (this->current_ != nullptr && this->current_->state() == ClientState::ESTABLISHED)
+        target = this->current_;
+      if (target == nullptr) {
+        snprintf(this->row_.change, sizeof(this->row_.change), "no link");
+        this->go_(Step::HOLD);
+        return;
+      }
+      ESP_LOGI(TAG, "fan%u: changing to %u-%u", target->index() + 1, c.change.min, c.change.max);
+      target->request_update(c.change.min, c.change.max);
+      this->current_ = target;
+      this->go_(Step::CHANGING);
+      break;
+    }
+
+    case Step::CHANGING: {
+      LabSlot *slot = this->current_;
+      if (slot->update_pending && this->in_step_() < UPDATE_WAIT_MS)
+        return;
+      if (slot->update_pending) {
+        slot->update_pending = false;
+        snprintf(this->row_.change, sizeof(this->row_.change), "no answer");
+      } else if (slot->update_outcome == Outcome::OK) {
+        snprintf(this->row_.change, sizeof(this->row_.change), "OK interval=%u", slot->interval);
+      } else {
+        snprintf(this->row_.change, sizeof(this->row_.change), "refused status=%d", slot->update_status);
+      }
+      ESP_LOGI(TAG, "fan%u: change %s", slot->index() + 1, this->row_.change);
+      this->go_(Step::HOLD);
+      break;
+    }
+
+    case Step::HOLD: {
+      if (this->in_step_() < HOLD_MS)
+        return;
+      size_t n = 0;
+      this->row_.intervals[0] = '\0';
+      for (auto *slot : this->slots_) {
+        if (slot->lost)
+          this->row_.lost++;
+        if (slot->state() == ClientState::ESTABLISHED && n < sizeof(this->row_.intervals) - 1) {
+          int w = snprintf(this->row_.intervals + n, sizeof(this->row_.intervals) - n, "%s%u", n ? "," : "",
+                           slot->interval);
+          if (w > 0)
+            n += w;
+        }
+      }
+      if (n == 0)
+        snprintf(this->row_.intervals, sizeof(this->row_.intervals), "-");
+      this->go_(Step::CLOSE);
+      break;
+    }
+
+    case Step::CLOSE:
+      for (auto *slot : this->slots_)
+        slot->disconnect();
+      this->go_(Step::CLOSING);
+      break;
+
+    case Step::CLOSING: {
+      bool idle = true;
+      for (auto *slot : this->slots_) {
+        if (slot->state() != ClientState::IDLE)
+          idle = false;
+      }
+      if (!idle && this->in_step_() < CLOSE_WAIT_MS)
+        return;
+      if (!idle)
+        ESP_LOGW(TAG, "Not every link closed in time");
+      this->record_row_();
+      this->case_index_++;
+      if (this->case_index_ < this->cases_.size()) {
+        this->go_(Step::CASE_BEGIN);
+      } else {
+        this->print_summary_();
+        this->go_(Step::DONE);
+      }
+      break;
+    }
+
+    case Step::DONE:
+      if (this->in_step_() >= REPRINT_MS) {
+        this->print_summary_();
+        this->go_(Step::DONE);
+      }
+      break;
+  }
+}
+
+void ConnLab::print_summary_() {
+  ESP_LOGI(TAG, "CONN_LAB| Intervals in 1.25 ms units. %u fans configured.", (unsigned) this->slots_.size());
+  ESP_LOGI(TAG, "CONN_LAB| %-2s | %-32s | %-4s | %-5s | %-27s | %-11s | %-20s | %-4s | %s", "#", "test", "free",
+           "links", "stopped by", "upd ok/r/-", "change", "lost", "intervals");
+  for (size_t i = 0; i < this->rows_.size(); i++) {
+    const Row &r = this->rows_[i];
+    char desc[48];
+    this->describe_case_(this->cases_[i], desc, sizeof(desc));
+    char updates[16];
+    snprintf(updates, sizeof(updates), "%u/%u/%u", r.updates_ok, r.updates_refused, r.updates_none);
+    ESP_LOGI(TAG, "CONN_LAB| %-2u | %-32s | %-4u | %-5u | %-27s | %-11s | %-20s | %-4u | %s", (unsigned) i + 1,
+             desc, r.free, r.links, r.stopped, updates, r.change[0] ? r.change : "-", r.lost, r.intervals);
+  }
+  ESP_LOGI(TAG, "CONN_LAB| end. Reboot to run again.");
+}
+
+}  // namespace esphome::conn_lab
+
+#endif  // USE_ESP32
