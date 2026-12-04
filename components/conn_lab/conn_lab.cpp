@@ -85,8 +85,10 @@ LabSlot::LabSlot(uint8_t index, uint64_t address) : index_(index), address_(addr
 
 void LabSlot::register_app() {
   esp_err_t err = esp_ble_gattc_app_register(this->app_id);
-  if (err != ESP_OK)
-    ESP_LOGE(TAG, "fan%u: gattc app register failed: %d", this->index_ + 1, err);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Bluetooth client app register failed: %d", err);
+    this->register_failed_ = true;
+  }
 }
 
 void LabSlot::request_connect(uint16_t min_interval, uint16_t max_interval, uint8_t address_type) {
@@ -176,7 +178,8 @@ bool LabSlot::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gatt
       this->gattc_if_ = gattc_if;
       this->set_state(ClientState::IDLE);
     } else {
-      ESP_LOGE(TAG, "fan%u: gattc app registration failed, status=%d", this->index_ + 1, param->reg.status);
+      ESP_LOGE(TAG, "Bluetooth client app registration failed, status=%d", param->reg.status);
+      this->register_failed_ = true;
     }
     return true;
   }
@@ -358,14 +361,39 @@ void ConnLab::begin_case_() {
   this->go_(Step::PICK);
 }
 
-bool ConnLab::ready_() const {
-  if (!this->apps_registered_)
+bool ConnLab::ready_() {
+  if (!this->app_requested_ || this->app_failed_)
     return false;
+  LabSlot *owner = this->slots_[0];
+  if (owner->register_failed()) {
+    this->app_failed_ = true;
+    ESP_LOGE(TAG, "No Bluetooth client app: conn_lab can't run");
+    return false;
+  }
+  if (!owner->registered())
+    return false;
+  // One app for every slot: events are matched to a slot by address.
   for (auto *slot : this->slots_) {
     if (!slot->registered())
-      return false;
+      slot->use_app(owner->gattc_if());
   }
   return true;
+}
+
+void ConnLab::dump_config() {
+  ESP_LOGCONFIG(TAG,
+                "conn_lab:\n"
+                "  Cases: %u\n"
+                "  Tests: %s\n"
+                "  Start delay: %" PRIu32 " s",
+                (unsigned) this->cases_.size(), this->selection_.c_str(), this->start_delay_ / 1000);
+  const LabSlot *owner = this->slots_.empty() ? nullptr : this->slots_[0];
+  const char *app = this->app_failed_ || (owner != nullptr && owner->register_failed()) ? "registration failed"
+                    : owner != nullptr && owner->registered()                          ? "registered"
+                                                                                       : "not registered yet";
+  ESP_LOGCONFIG(TAG, "  Bluetooth client app (shared): %s", app);
+  for (const auto *slot : this->slots_)
+    ESP_LOGCONFIG(TAG, "  fan%u: %s", slot->index() + 1, slot->address_str());
 }
 
 // Reads a decimal number at p and moves p past it.
@@ -452,7 +480,7 @@ std::string ConnLab::progress() const {
   char buf[64];
   switch (this->step_) {
     case Step::WAIT_START:
-      return "waiting to start";
+      return this->app_failed_ ? "failed: no Bluetooth client app" : "waiting to start";
     case Step::RESTARTING:
       return "starting";
     case Step::PRINTING:
@@ -517,12 +545,11 @@ void ConnLab::loop() {
 
   switch (this->step_) {
     case Step::WAIT_START: {
-      if (!this->apps_registered_) {
+      if (!this->app_requested_) {
         if (esp32_ble::global_ble == nullptr || !esp32_ble::global_ble->is_active())
           return;
-        for (auto *slot : this->slots_)
-          slot->register_app();
-        this->apps_registered_ = true;
+        this->slots_[0]->register_app();
+        this->app_requested_ = true;
       }
       if (millis() < this->start_delay_ || !this->ready_())
         return;

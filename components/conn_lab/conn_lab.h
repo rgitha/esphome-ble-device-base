@@ -36,8 +36,16 @@ class LabSlot : public esp32_ble_tracker::ESPBTClient {
   void connect() override;
   void disconnect() override;
 
+  /// Register the Bluetooth client app that all slots share (called on one slot).
   void register_app();
   bool registered() const { return this->gattc_if_ != ESP_GATT_IF_NONE; }
+  bool register_failed() const { return this->register_failed_; }
+  esp_gatt_if_t gattc_if() const { return this->gattc_if_; }
+  /// Use the shared app registered by another slot.
+  void use_app(esp_gatt_if_t gattc_if) {
+    this->gattc_if_ = gattc_if;
+    this->set_state(ClientState::IDLE);
+  }
   /// Ask the tracker to connect with this interval range.
   void request_connect(uint16_t min_interval, uint16_t max_interval, uint8_t address_type);
   /// Ask an open link to change to this interval range.
@@ -69,6 +77,7 @@ class LabSlot : public esp32_ble_tracker::ESPBTClient {
   esp_bd_addr_t bda_;
   char address_str_[18];
   esp_gatt_if_t gattc_if_{ESP_GATT_IF_NONE};
+  bool register_failed_{false};
   uint16_t conn_id_{0xFFFF};
   uint8_t address_type_{BLE_ADDR_TYPE_PUBLIC};
   uint16_t min_interval_{6};
@@ -109,6 +118,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
  public:
   void setup() override;
   void loop() override;
+  void dump_config() override;
   float get_setup_priority() const override { return setup_priority::AFTER_BLUETOOTH; }
   bool parse_device(const ESPBTDevice &device) override;
 
@@ -142,7 +152,8 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   };
 
   void build_cases_();
-  bool ready_() const;
+  /// Whether the shared app is registered and every slot uses it.
+  bool ready_();
   void parse_selection_();
   void start_run_();
   void begin_case_();
@@ -170,7 +181,8 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   std::vector<Row> rows_;
   std::vector<bool> tried_;  // per slot, in the current case
   uint32_t start_delay_{20000};
-  bool apps_registered_{false};
+  bool app_requested_{false};
+  bool app_failed_{false};
   Step step_{Step::WAIT_START};
   uint32_t step_at_{0};
   size_t case_index_{0};  // the current case, in cases_
