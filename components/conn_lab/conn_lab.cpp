@@ -298,6 +298,8 @@ void ConnLab::build_cases_() {
   for (uint16_t a : {11, 13})
     for (const Range &b : {Range{6, 6}, Range{7, 9}})
       this->cases_.push_back({4, b, a, {0, 0}, fans});
+  // The same spread over 6-12 (added last, so earlier rows keep their numbers).
+  this->cases_.push_back({4, {6, 12}, 0, {0, 0}, fans});
 }
 
 uint16_t ConnLab::spread_interval_(const Range &range) {

@@ -66,7 +66,8 @@ refusal. A refused open (failing within 1 s) is tried 4 times in all, 1 s apart.
   to change to **change**.
 - **S4:** possible proxy fixes. **open unclashing 6-9**: each new link opens at the first
   value from 6 to 9 that is neither a divisor nor a multiple of an open link's interval. Then
-  links opened at 6 or 7–9, as the proxy does, and changed to **hold** 11 or 13.
+  links opened at 6 or 7–9, as the proxy does, and changed to **hold** 11 or 13. Last,
+  **open unclashing 6-12**: the same over 6 to 12.
 
 **The table:**
 
