@@ -45,8 +45,8 @@ static constexpr uint32_t FRESH_MS = 10000;
 // After closing a link, wait this long for the fan to advertise again.
 static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
 // With no fan free, keep scanning this long for one before stopping (the fans
-// advertise every 63 ms).
-static constexpr uint32_t HEAR_WAIT_MS = 200;
+// advertise every 63 ms, the Aers every 200 ms).
+static constexpr uint32_t HEAR_WAIT_MS = 400;
 // A fan we closed a link to this recently is known to be free.
 static constexpr uint32_t RECENTLY_CLOSED_MS = 30000;
 static constexpr uint32_t REPRINT_MS = 120000;
