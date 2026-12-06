@@ -55,7 +55,7 @@ The board's page in Home Assistant has:
 Rows keep their numbers, so tables from different runs can be compared.
 
 Connections go through the tracker as the proxy's do: the scan stops, then the connection
-opens, with an MTU request. A peripheral not heard within 5 s is skipped, not counted as a
+opens, with an MTU request. A peripheral not heard within 1 s is skipped, not counted as a
 refusal. A refused open (failing within 1 s) is tried 4 times in all, 1 s apart.
 
 **The tests** (intervals in 1.25 ms units):
