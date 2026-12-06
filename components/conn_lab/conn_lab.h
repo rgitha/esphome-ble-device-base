@@ -173,6 +173,8 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   void go_(Step step) {
     this->step_ = step;
     this->step_at_ = millis();
+    this->pick_adverts_ = 0;
+    this->pick_fan_adverts_ = 0;
   }
   uint32_t in_step_() const { return millis() - this->step_at_; }
   void describe_case_(const Case &c, char *out, size_t len) const;
@@ -203,6 +205,9 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   // Section 4 spread: the open links' intervals, and since when they've been so.
   uint32_t intervals_sig_{0};
   uint32_t intervals_since_{0};
+  // Adverts heard while picking the next fan: from any device, and from the fans.
+  uint32_t pick_adverts_{0};
+  uint32_t pick_fan_adverts_{0};
   Row row_;
 };
 

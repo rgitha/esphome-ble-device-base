@@ -62,6 +62,26 @@ static constexpr uint32_t RETRY_GAP_MS = 1000;
 static constexpr uint32_t SPREAD_STABLE_MS = 3000;
 static constexpr uint32_t SPREAD_WAIT_CAP_MS = 15000;
 
+static const char *scanner_state_str() {
+  if (esp32_ble_tracker::global_esp32_ble_tracker == nullptr)
+    return "unknown";
+  switch (esp32_ble_tracker::global_esp32_ble_tracker->get_scanner_state()) {
+    case esp32_ble_tracker::ScannerState::IDLE:
+      return "IDLE";
+    case esp32_ble_tracker::ScannerState::STARTING:
+      return "STARTING";
+    case esp32_ble_tracker::ScannerState::RUNNING:
+      return "RUNNING";
+    case esp32_ble_tracker::ScannerState::FAILED:
+      return "FAILED";
+    case esp32_ble_tracker::ScannerState::STOPPING:
+      return "STOPPING";
+    case esp32_ble_tracker::ScannerState::STOPPED:
+      return "STOPPED";
+  }
+  return "unknown";
+}
+
 static const char *outcome_str(Outcome outcome) {
   switch (outcome) {
     case Outcome::OK:
@@ -325,8 +345,13 @@ uint16_t ConnLab::spread_interval_(const Range &range) {
 
 bool ConnLab::parse_device(const ESPBTDevice &device) {
   const uint64_t address = device.address_uint64();
+  const bool picking = this->step_ == Step::PICK;
+  if (picking)
+    this->pick_adverts_++;
   for (size_t i = 0; i < this->slots_.size(); i++) {
     if (this->slots_[i]->address() == address) {
+      if (picking)
+        this->pick_fan_adverts_++;
       this->last_seen_[i] = millis();
       this->address_types_[i] = device.get_address_type();
       return false;
@@ -636,6 +661,8 @@ void ConnLab::loop() {
                      now - seen);
           }
         }
+        ESP_LOGI(TAG, "during %" PRIu32 " ms wait: %" PRIu32 " adverts (%" PRIu32 " from fans), scanner %s",
+                 this->in_step_(), this->pick_adverts_, this->pick_fan_adverts_, scanner_state_str());
         this->finish_building_(this->row_.free == 0 ? "no fan free" : "no more free fans");
         return;
       }
