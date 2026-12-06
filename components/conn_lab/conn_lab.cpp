@@ -44,6 +44,9 @@ static constexpr uint32_t CLOSE_WAIT_MS = 15000;
 static constexpr uint32_t FRESH_MS = 10000;
 // After closing a link, wait this long for the fan to advertise again.
 static constexpr uint32_t READVERTISE_WAIT_MS = 20000;
+// With no fan free, keep scanning this long for one before stopping (the fans
+// advertise every 63 ms).
+static constexpr uint32_t HEAR_WAIT_MS = 200;
 // A fan we closed a link to this recently is known to be free.
 static constexpr uint32_t RECENTLY_CLOSED_MS = 30000;
 static constexpr uint32_t REPRINT_MS = 120000;
@@ -617,8 +620,22 @@ void ConnLab::loop() {
       bool waiting;
       LabSlot *slot = this->next_free_slot_(waiting);
       if (slot == nullptr) {
-        if (waiting && this->in_step_() < READVERTISE_WAIT_MS)
+        if (this->in_step_() < HEAR_WAIT_MS || (waiting && this->in_step_() < READVERTISE_WAIT_MS))
           return;
+        // The fans not linked or tried in this row, and when each was last heard.
+        const uint32_t now = millis();
+        for (size_t i = 0; i < this->slots_.size(); i++) {
+          LabSlot *s = this->slots_[i];
+          if (this->tried_[i] || s->state() != ClientState::IDLE)
+            continue;
+          const uint32_t seen = this->last_seen_[i];
+          if (seen == 0) {
+            ESP_LOGI(TAG, "fan%u %s: not heard", (unsigned) i + 1, s->address_str());
+          } else {
+            ESP_LOGI(TAG, "fan%u %s: last heard %" PRIu32 " ms ago", (unsigned) i + 1, s->address_str(),
+                     now - seen);
+          }
+        }
         this->finish_building_(this->row_.free == 0 ? "no fan free" : "no more free fans");
         return;
       }
