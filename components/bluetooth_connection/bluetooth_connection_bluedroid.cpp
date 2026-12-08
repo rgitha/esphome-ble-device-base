@@ -53,6 +53,15 @@ static constexpr uint16_t ADAPTIVE_MAX_INTERVAL = 12;
 static constexpr uint32_t REFUSED_WITHIN_MS = 1000;
 static constexpr uint32_t REOPEN_DELAY_MS = 100;
 static constexpr uint8_t MAX_OPEN_RETRIES = 6;
+
+struct PendingNotify {
+  BluedroidGattClient *client;
+  uint16_t handle;
+  bool enable;
+};
+static constexpr uint8_t MAX_PENDING_NOTIFY = 16;
+static PendingNotify pending_notify[MAX_PENDING_NOTIFY];  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+static uint8_t pending_notify_count = 0;                  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 #endif
 
 // ---- tracker surface ----
@@ -86,6 +95,11 @@ void BluedroidGattClient::loop() {
     if (multi_proxy::global_multi_proxy != nullptr &&
         this->connection_index_ >= multi_proxy::global_multi_proxy->active_slots()) {
       // Not offered this boot: leave it unregistered, so it uses no client app.
+      this->set_idle_();
+      return;
+    }
+    if (shared_app_() && this->connection_index_ != 0) {
+      // Takes the first slot's app when it registers; connect() refuses until then.
       this->set_idle_();
       return;
     }
@@ -296,6 +310,41 @@ bool BluedroidGattClient::retry_refused_open_() {
   return true;
 }
 
+bool BluedroidGattClient::shared_app_() {
+  return multi_proxy::global_multi_proxy != nullptr && multi_proxy::global_multi_proxy->single_app();
+}
+
+bool BluedroidGattClient::owns_address_(const esp_bd_addr_t &addr) {
+  for (uint8_t i = 0; i < client_count; i++) {
+    if (clients[i]->state() != ClientState::IDLE && clients[i]->check_addr_(addr))
+      return true;
+  }
+  return false;
+}
+
+void BluedroidGattClient::queue_notify_(BluedroidGattClient *client, uint16_t handle, bool enable) {
+  if (pending_notify_count >= MAX_PENDING_NOTIFY) {
+    ESP_LOGW(TAG, "[%d] Too many notify registrations in flight; result not tracked", client->connection_index_);
+    return;
+  }
+  pending_notify[pending_notify_count++] = PendingNotify{client, handle, enable};
+}
+
+void BluedroidGattClient::route_notify_result_(uint16_t handle, bool enable, esp_gatt_status_t status) {
+  // The host answers in request order: take the oldest matching request.
+  for (uint8_t i = 0; i < pending_notify_count; i++) {
+    if (pending_notify[i].handle != handle || pending_notify[i].enable != enable)
+      continue;
+    auto *client = pending_notify[i].client;
+    for (uint8_t j = i + 1; j < pending_notify_count; j++)
+      pending_notify[j - 1] = pending_notify[j];
+    pending_notify_count--;
+    client->listener_->on_notify_state(handle, enable, status == ESP_GATT_OK ? 0 : status);
+    return;
+  }
+  ESP_LOGD(TAG, "Notify %s result for handle 0x%04X has no waiting slot", enable ? "register" : "unregister", handle);
+}
+
 uint16_t BluedroidGattClient::hold_interval_() const {
   return multi_proxy::global_multi_proxy != nullptr ? multi_proxy::global_multi_proxy->hold_interval() : 0;
 }
@@ -470,12 +519,19 @@ int BluedroidGattClient::notify_characteristic(uint16_t handle, bool enable) {
     return ble_device_base::GATT_ERR_NOT_CONNECTED;
   }
   // Local registration only; the CCCD write is the API client's responsibility.
+  int ret;
   if (enable) {
-    return this->check_and_log_error_("esp_ble_gattc_register_for_notify",
-                                      esp_ble_gattc_register_for_notify(this->gattc_if_, this->remote_bda_, handle));
+    ret = this->check_and_log_error_("esp_ble_gattc_register_for_notify",
+                                     esp_ble_gattc_register_for_notify(this->gattc_if_, this->remote_bda_, handle));
+  } else {
+    ret = this->check_and_log_error_("esp_ble_gattc_unregister_for_notify",
+                                     esp_ble_gattc_unregister_for_notify(this->gattc_if_, this->remote_bda_, handle));
   }
-  return this->check_and_log_error_("esp_ble_gattc_unregister_for_notify",
-                                    esp_ble_gattc_unregister_for_notify(this->gattc_if_, this->remote_bda_, handle));
+#ifdef USE_MULTI_PROXY
+  if (ret == 0 && shared_app_())
+    queue_notify_(this, handle, enable);
+#endif
+  return ret;
 }
 
 int BluedroidGattClient::pair() {
@@ -865,6 +921,14 @@ bool BluedroidGattClient::gattc_event_handler(esp_gattc_cb_event_t event, esp_ga
     case ESP_GATTC_REG_EVT: {
       if (param->reg.status == ESP_GATT_OK) {
         this->gattc_if_ = esp_gattc_if;
+#ifdef USE_MULTI_PROXY
+        if (shared_app_()) {
+          // Every slot uses this app; drop results owed to the old one.
+          pending_notify_count = 0;
+          for (uint8_t i = 0; i < client_count; i++)
+            clients[i]->gattc_if_ = esp_gattc_if;
+        }
+#endif
       } else {
         ESP_LOGE(TAG, "[%d] gattc app registration failed, status=%d", this->connection_index_, param->reg.status);
         this->mark_failed(
@@ -891,6 +955,11 @@ bool BluedroidGattClient::gattc_event_handler(esp_gattc_cb_event_t event, esp_ga
     }
     case ESP_GATTC_OPEN_EVT: {
       if (!this->check_addr_(param->open.remote_bda)) {
+#ifdef USE_MULTI_PROXY
+        // Shared app: the link is another slot's, or else the first slot cleans it up.
+        if (shared_app_() && (this->connection_index_ != 0 || owns_address_(param->open.remote_bda)))
+          return false;
+#endif
         // Our interface (filtered above), stale address, so nobody tracks this link.
         if (param->open.status == ESP_GATT_OK || param->open.status == ESP_GATT_ALREADY_OPEN) {
           ESP_LOGW(TAG, "[%d] Closing link left by an abandoned open", this->connection_index_);
@@ -972,11 +1041,25 @@ bool BluedroidGattClient::gattc_event_handler(esp_gattc_cb_event_t event, esp_ga
       break;
     }
     case ESP_GATTC_REG_FOR_NOTIFY_EVT: {
+#ifdef USE_MULTI_PROXY
+      if (shared_app_()) {
+        if (this->connection_index_ == 0)
+          this->route_notify_result_(param->reg_for_notify.handle, true, param->reg_for_notify.status);
+        return this->connection_index_ == 0;
+      }
+#endif
       this->listener_->on_notify_state(param->reg_for_notify.handle, true,
                                        param->reg_for_notify.status == ESP_GATT_OK ? 0 : param->reg_for_notify.status);
       break;
     }
     case ESP_GATTC_UNREG_FOR_NOTIFY_EVT: {
+#ifdef USE_MULTI_PROXY
+      if (shared_app_()) {
+        if (this->connection_index_ == 0)
+          this->route_notify_result_(param->unreg_for_notify.handle, false, param->unreg_for_notify.status);
+        return this->connection_index_ == 0;
+      }
+#endif
       this->listener_->on_notify_state(
           param->unreg_for_notify.handle, false,
           param->unreg_for_notify.status == ESP_GATT_OK ? 0 : param->unreg_for_notify.status);

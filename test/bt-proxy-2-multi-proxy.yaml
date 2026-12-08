@@ -1,4 +1,4 @@
-# multi-proxy test build (step 1: Multiple client apps only).
+# multi-proxy test build.
 
 substitutions:
   name: bt-proxy-2

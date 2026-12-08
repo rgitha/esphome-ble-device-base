@@ -125,6 +125,13 @@ class BluedroidGattClient final : public esp32_ble_tracker::ESPBTClient, public 
   /// After a refused open: retry at the next non-clashing interval.
   bool retry_refused_open_();
   uint16_t hold_interval_() const;
+  /// Single client app: every slot uses the app the first slot registers.
+  static bool shared_app_();
+  static bool owns_address_(const esp_bd_addr_t &addr);
+  /// Single client app: a notify registration's result names neither link nor
+  /// address, so results go to the slots in the order they asked.
+  static void queue_notify_(BluedroidGattClient *client, uint16_t handle, bool enable);
+  void route_notify_result_(uint16_t handle, bool enable, esp_gatt_status_t status);
 #endif
 
   // Group 1: pointers / composed objects
