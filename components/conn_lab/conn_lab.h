@@ -95,11 +95,12 @@ struct Range {
 
 struct Case {
   uint8_t section;  // 1 same interval, 2 new link next to held links, 3 change an open link, 4 proxy fixes
-  Range open;       // interval range for each new link; section 4 with hold 0: the
-                    // first value in it that doesn't clash with an open link
+  Range open;       // interval range for each new link; section 4 with hold 0, or
+                    // spread set: the first value in it that doesn't clash with an open link
   uint16_t hold;    // interval each link is changed to once open, 0 to leave it
   Range change;     // section 3: the change asked of the last link
   uint8_t max_links;
+  bool spread{false};  // open at the first unclashing value in open, then change to hold
 };
 
 struct Row {
@@ -163,7 +164,7 @@ class ConnLab : public Component, public esp32_ble_tracker::ESPBTDeviceListener 
   LabSlot *next_free_slot_(bool &waiting);
   void finish_building_(const char *reason);
   /// Whether the case picks a non-clashing interval for each new link.
-  bool spreads_(const Case &c) const { return c.section == 4 && c.hold == 0; }
+  bool spreads_(const Case &c) const { return c.spread || (c.section == 4 && c.hold == 0); }
   /// The first interval in the range that is neither a divisor nor a multiple
   /// of any open link's interval, 0 if none.
   uint16_t spread_interval_(const Range &range);

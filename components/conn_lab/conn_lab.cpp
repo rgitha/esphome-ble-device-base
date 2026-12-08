@@ -323,6 +323,13 @@ void ConnLab::build_cases_() {
       this->cases_.push_back({4, b, a, {0, 0}, fans});
   // The same spread over 6-12 (added last, so earlier rows keep their numbers).
   this->cases_.push_back({4, {6, 12}, 0, {0, 0}, fans});
+  // Hold 53 (prime, so no value in 6-12 clashes with it), added last so earlier
+  // rows keep their numbers: as section 2, then the proposed proxy default (open
+  // at the first unclashing value in 6-12, then hold) at 53 and at 55.
+  for (const auto &b : opens2)
+    this->cases_.push_back({2, b, 53, {0, 0}, fans});
+  for (uint16_t a : {53, 55})
+    this->cases_.push_back({4, {6, 12}, a, {0, 0}, fans, true});
 }
 
 uint16_t ConnLab::spread_interval_(const Range &range) {
