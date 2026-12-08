@@ -1,0 +1,20 @@
+
+external_components:
+  - source: github://rgitha/esphome-ble-device-base@conn-lab
+    components: [bluetooth_connection, bluetooth_proxy, multi_proxy]
+    refresh: always
+
+esp32_ble:
+  max_connections: 9
+
+esp32_ble_tracker:
+
+bluetooth_proxy:
+  active: true
+  connection_slots: 9
+
+multi_proxy:
+
+button:
+  - platform: restart
+    name: Restart

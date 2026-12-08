@@ -1,0 +1,36 @@
+# multi-proxy test build (step 1: Multiple client apps only).
+
+substitutions:
+  name: bt-proxy-1
+  friendly_name: BT-Proxy-1
+
+esphome:
+  name: ${name}
+  name_add_mac_suffix: false
+  friendly_name: ${friendly_name}
+
+packages:
+  multi_proxy:
+    url: https://github.com/rgitha/esphome-ble-device-base
+    ref: conn-lab
+    files: [multi_proxy.yaml]
+    refresh: always
+
+api:
+  encryption:
+    key: !secret bt_proxy_api_key
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+
+logger:
+  level: DEBUG
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
