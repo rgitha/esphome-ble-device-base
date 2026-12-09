@@ -101,6 +101,8 @@ class MultiProxy : public Component {
  protected:
   static Settings preset_values_(uint8_t preset);
   static uint8_t max_slots_for_(bool shared_app);
+  /// Name of the preset whose values are all in use, or "Custom".
+  const char *current_config_name_() const;
   void save_and_publish_();
   void apply_scan_window_();
   void log_summary_();
@@ -120,7 +122,6 @@ class MultiProxy : public Component {
   uint32_t open_retries_{0};
   uint32_t open_refusals_{0};
   uint8_t active_slots_{MAX_SLOTS_SEPARATE_APPS};
-  uint8_t boot_preset_{PRESET_HIGH_CAPACITY};
   bool boot_shared_app_{false};
 };
 

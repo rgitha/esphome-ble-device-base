@@ -20,6 +20,7 @@ static constexpr uint16_t MAX_SCAN_WINDOW_MS = 320;  // the tracker's scan inter
 static constexpr uint8_t ORIGINAL_SLOTS = 3;
 static const char *const PRESET_NAMES[] = {"High capacity (9 slots)", "Compatible (6 slots)",
                                            "ESPHome original (3 slots)"};
+static const char *const CUSTOM_NAME = "Custom";
 
 MultiProxy *global_multi_proxy = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
@@ -40,6 +41,18 @@ Settings MultiProxy::preset_values_(uint8_t preset) {
   }
 }
 
+const char *MultiProxy::current_config_name_() const {
+  for (uint8_t preset = PRESET_HIGH_CAPACITY; preset <= PRESET_ESPHOME_ORIGINAL; preset++) {
+    const Settings values = preset_values_(preset);
+    // The GATT app and slots in use are the ones from boot; the rest apply straight away.
+    if (values.shared_app == this->boot_shared_app_ && values.slots == this->active_slots_ &&
+        values.hold == this->settings_.hold && values.adaptive == this->settings_.adaptive &&
+        values.scan_window_ms == this->settings_.scan_window_ms)
+      return PRESET_NAMES[preset];
+  }
+  return CUSTOM_NAME;
+}
+
 void MultiProxy::setup() {
   this->pref_ = global_preferences->make_preference<Settings>(fnv1_hash("multi_proxy_settings_v3"), true);
   Settings loaded{};
@@ -48,16 +61,13 @@ void MultiProxy::setup() {
   } else {
     this->settings_ = preset_values_(PRESET_HIGH_CAPACITY);
   }
-  this->boot_preset_ = this->settings_.preset;
   this->boot_shared_app_ = this->settings_.shared_app;
   this->settings_.slots = std::clamp<uint8_t>(this->settings_.slots, 1, max_slots_for_(this->boot_shared_app_));
   this->active_slots_ = this->settings_.slots;
   if (this->slots_number_ != nullptr)
     this->slots_number_->traits.set_max_value(max_slots_for_(this->boot_shared_app_));
   this->apply_scan_window_();
-  this->save_and_publish_();  // after the boot values above: Restart needed starts off
-  if (this->preset_in_effect_ != nullptr)
-    this->preset_in_effect_->publish_state(PRESET_NAMES[this->boot_preset_]);
+  this->save_and_publish_();  // after the boot values above: Restart needed starts at No
   if (this->slots_in_effect_ != nullptr)
     this->slots_in_effect_->publish_state(this->active_slots_);
 }
@@ -73,14 +83,14 @@ void MultiProxy::loop() {
 void MultiProxy::dump_config() {
   ESP_LOGCONFIG(TAG,
                 "Multi-proxy:\n"
-                "  Preset BLE Config: %s\n"
+                "  Current BLE config: %s\n"
                 "  GATT app: %s\n"
                 "  Slots: %u\n"
                 "  Hold interval: %u%s\n"
                 "  Adaptive opening interval: %s\n"
                 "  Scan window while connected: %u ms",
-                PRESET_NAMES[this->boot_preset_], this->boot_shared_app_ ? "shared" : "separate",
-                this->active_slots_, this->settings_.hold, this->settings_.hold == 0 ? " (ESPHome default)" : "",
+                this->current_config_name_(), this->boot_shared_app_ ? "shared" : "separate",
+                this->active_slots_, this->settings_.hold, this->settings_.hold == 0 ? " (ESPHome stock)" : "",
                 YESNO(this->settings_.adaptive), this->settings_.scan_window_ms);
 }
 
@@ -88,7 +98,7 @@ void MultiProxy::log_summary_() {
   char links[160];
   uint8_t count = bluetooth_connection::BluedroidGattClient::describe_links(links, sizeof(links));
   ESP_LOGI(TAG, "%s, %s GATT app, %u slots, %u connected (intervals: %s), refused opens %" PRIu32 ", retried %" PRIu32,
-           PRESET_NAMES[this->boot_preset_], this->boot_shared_app_ ? "shared" : "separate", this->active_slots_,
+           this->current_config_name_(), this->boot_shared_app_ ? "shared" : "separate", this->active_slots_,
            count, count ? links : "-", this->open_refusals_, this->open_retries_);
 }
 
@@ -106,11 +116,12 @@ void MultiProxy::save_and_publish_() {
     this->scan_window_number_->publish_state(this->settings_.scan_window_ms);
   if (this->adaptive_switch_ != nullptr)
     this->adaptive_switch_->publish_state(this->settings_.adaptive);
+  if (this->preset_in_effect_ != nullptr)
+    this->preset_in_effect_->publish_state(this->current_config_name_());
   if (this->restart_needed_ != nullptr) {
-    // The preset, GATT app and slots apply at boot: saved values that differ
-    // from what this boot runs wait for a restart.
-    const bool waiting = this->settings_.preset != this->boot_preset_ ||
-                         this->settings_.shared_app != this->boot_shared_app_ ||
+    // The GATT app and slots apply at boot: saved values that differ from what
+    // this boot runs wait for a restart.
+    const bool waiting = this->settings_.shared_app != this->boot_shared_app_ ||
                          this->settings_.slots != this->active_slots_;
     this->restart_needed_->publish_state(waiting ? "Yes" : "No");
   }
@@ -147,8 +158,11 @@ void MultiProxy::set_slots(uint8_t slots) {
 }
 
 void MultiProxy::set_hold(uint16_t hold) {
-  // 0 keeps ESPHome's own; anything else at least the BLE minimum.
+  // 0 keeps ESPHome's stock timing; any other value is at least the BLE minimum.
   this->settings_.hold = hold == 0 ? 0 : std::clamp<uint16_t>(hold, MIN_INTERVAL, MAX_HOLD);
+  if (hold != 0 && hold < MIN_INTERVAL)
+    ESP_LOGW(TAG, "Hold interval %u is below the Bluetooth minimum of %u; using %u", hold, MIN_INTERVAL,
+             this->settings_.hold);
   ESP_LOGI(TAG, "Hold interval set to %u; applies to new connections", this->settings_.hold);
   this->save_and_publish_();
 }
