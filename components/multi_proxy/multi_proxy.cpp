@@ -109,9 +109,10 @@ void MultiProxy::save_and_publish_() {
   if (this->restart_needed_ != nullptr) {
     // The preset, GATT app and slots apply at boot: saved values that differ
     // from what this boot runs wait for a restart.
-    this->restart_needed_->publish_state(this->settings_.preset != this->boot_preset_ ||
-                                         this->settings_.shared_app != this->boot_shared_app_ ||
-                                         this->settings_.slots != this->active_slots_);
+    const bool waiting = this->settings_.preset != this->boot_preset_ ||
+                         this->settings_.shared_app != this->boot_shared_app_ ||
+                         this->settings_.slots != this->active_slots_;
+    this->restart_needed_->publish_state(waiting ? "Yes" : "No");
   }
 }
 
