@@ -2,7 +2,7 @@
 
 substitutions:
   name: bt-proxy-2
-  friendly_name: BT-Proxy-2
+  friendly_name: BT-Multi-Proxy-2
 
 esphome:
   name: ${name}

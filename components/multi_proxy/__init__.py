@@ -5,11 +5,20 @@ this repo; the multi_proxy.yaml package wires them up.
 """
 
 import esphome.codegen as cg
-from esphome.components import esp32, number, select, sensor, switch, text_sensor
+from esphome.components import (
+    binary_sensor,
+    esp32,
+    number,
+    select,
+    sensor,
+    switch,
+    text_sensor,
+)
 from esphome.components.esp32.const import VARIANT_ESP32
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_ID,
+    DEVICE_CLASS_PROBLEM,
     ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
@@ -17,7 +26,7 @@ from esphome.const import (
 
 CODEOWNERS = ["@rgitha"]
 DEPENDENCIES = ["bluetooth_proxy", "esp32_ble_tracker"]
-AUTO_LOAD = ["number", "select", "sensor", "switch", "text_sensor"]
+AUTO_LOAD = ["binary_sensor", "number", "select", "sensor", "switch", "text_sensor"]
 
 CONF_PRESET = "preset"
 CONF_SHARED_APP = "high_capacity_gatt_app"
@@ -27,6 +36,7 @@ CONF_ADAPTIVE_OPENING_INTERVAL = "adaptive_opening_interval"
 CONF_SCAN_WINDOW = "scan_window"
 CONF_PRESET_IN_EFFECT = "preset_in_effect"
 CONF_SLOTS_IN_EFFECT = "slots_in_effect"
+CONF_RESTART_NEEDED = "restart_needed"
 
 PRESETS = [
     "High capacity (9 slots)",
@@ -102,6 +112,13 @@ CONFIG_SCHEMA = cv.Schema(
             state_class=STATE_CLASS_MEASUREMENT,
             icon="mdi:counter",
         ),
+        cv.Optional(
+            CONF_RESTART_NEEDED, default={"name": "Restart needed"}
+        ): binary_sensor.binary_sensor_schema(
+            device_class=DEVICE_CLASS_PROBLEM,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            icon="mdi:restart-alert",
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -145,6 +162,8 @@ async def to_code(config):
     cg.add(var.set_preset_in_effect_sensor(preset_now))
     slots_now = await sensor.new_sensor(config[CONF_SLOTS_IN_EFFECT])
     cg.add(var.set_slots_in_effect_sensor(slots_now))
+    restart = await binary_sensor.new_binary_sensor(config[CONF_RESTART_NEEDED])
+    cg.add(var.set_restart_needed_sensor(restart))
 
     # Size the Bluetooth host and controller for 9 connections. Runs after
     # esp32_ble's own settings, so these win: ESPHome asks the host for

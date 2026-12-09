@@ -55,7 +55,7 @@ void MultiProxy::setup() {
   if (this->slots_number_ != nullptr)
     this->slots_number_->traits.set_max_value(max_slots_for_(this->boot_shared_app_));
   this->apply_scan_window_();
-  this->save_and_publish_();
+  this->save_and_publish_();  // after the boot values above: Restart needed starts off
   if (this->preset_in_effect_ != nullptr)
     this->preset_in_effect_->publish_state(PRESET_NAMES[this->boot_preset_]);
   if (this->slots_in_effect_ != nullptr)
@@ -106,6 +106,13 @@ void MultiProxy::save_and_publish_() {
     this->scan_window_number_->publish_state(this->settings_.scan_window_ms);
   if (this->adaptive_switch_ != nullptr)
     this->adaptive_switch_->publish_state(this->settings_.adaptive);
+  if (this->restart_needed_ != nullptr) {
+    // The preset, GATT app and slots apply at boot: saved values that differ
+    // from what this boot runs wait for a restart.
+    this->restart_needed_->publish_state(this->settings_.preset != this->boot_preset_ ||
+                                         this->settings_.shared_app != this->boot_shared_app_ ||
+                                         this->settings_.slots != this->active_slots_);
+  }
 }
 
 void MultiProxy::apply_scan_window_() {
