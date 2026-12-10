@@ -968,6 +968,13 @@ bool BluedroidGattClient::gattc_event_handler(esp_gattc_cb_event_t event, esp_ga
         }
         return false;
       }
+#ifdef USE_MULTI_PROXY
+      // Shared app: an idle slot that still remembers this address must not
+      // close the link another slot just opened to it (the close would end
+      // that slot's link, since all slots share one app).
+      if (shared_app_() && this->state() == ClientState::IDLE && owns_address_(param->open.remote_bda))
+        return false;
+#endif
       this->handle_open_evt_(param);
       break;
     }
